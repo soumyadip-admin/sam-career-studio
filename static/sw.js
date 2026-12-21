@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'sam-career-pwa-2026-11-20-6';
+const CACHE_VERSION = 'sam-career-pwa-2026-12-21-7';
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const DATA_CACHE = `${CACHE_VERSION}-data`;
 const SHELL = [
