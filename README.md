@@ -20,7 +20,8 @@ A responsive, source-aware career command center for **Soumyadip Sarkar (Sam)**.
 - **Daily project inspiration signal** from recently updated public GitHub repositories.
 - **Persistent SQLite data:** profile, jobs, live results, portals, roles, projects, trends, skills, interview Q&A and scan runs.
 - **Evidence-first Resume Studio:** paste a real JD, compare supported/partial/missing requirements, and download a single-column DOCX or PDF tailored only from the supplied resume. Startek is corrected to Dec 2025–Sep 2026.
-- **Resume Factory — one ATS resume per live radar job:** every current shortlist record gets its own tailored DOCX/PDF built from the same verified profile, a matching engine that reorders only supported evidence, portfolio projects ranked to that posting, an automatic one-page compaction pass, and a parser audit of every generated file.
+- **Resume Factory — one ATS resume per live radar job:** every current shortlist record gets its own tailored DOCX/PDF built from the same verified profile, **a layout auto-chosen from the posting's role family** (four designs, not one fixed template), a **summary composed per JD**, a matching engine that reorders only supported evidence, portfolio projects ranked to that posting, an automatic one-page compaction ladder, and a parser audit of every generated file.
+- **Knockout pre-check, cover letters and follow-through:** every card shows PASS/RISK/BLOCKED for the screening questions that actually reject people before a human reads the resume; each job also gets a JD-grounded cover letter; every generated file is fingerprinted in a **Resume Stack**; and the pipeline gains a **follow-up queue**, funnel analytics, JD→roadmap gap loop, repost detection and per-job interview prep + referral notes.
 - **Skills sliders, interview simulator, CSV export and JD-specific ATS-style analysis** with an analysis fingerprint, scoring version, weighted breakdown and truth-safe evidence guidance.
 - Responsive layouts tested at desktop and 390px mobile widths.
 
@@ -34,13 +35,16 @@ The radar already finds the postings; the factory turns each of them into a subm
 | 2. Detect the specification | The engine extracts explicit experience/education screens plus a controlled taxonomy of analytics requirements from that posting. |
 | 3. Match against evidence only | Each requirement is marked *matched*, *partial* or *gap* against the supplied PDF resumes plus the public portfolio case studies. |
 | 4. Rank, do not invent | Supported skills and existing bullets are reordered and rephrased; the two most relevant portfolio projects are promoted; a gap never becomes a claim. |
-| 5. Render | Two ATS-safe single-column templates (`classic` Arial, `professional` Calibri), A4, standard headings, no tables, images, icons or text boxes. A compaction pass guarantees a clean one-page result instead of a two-line second page. |
-| 6. Audit the output | Every file is reopened and checked: valid container, page count, headings, machine-readable contact, corrected Startek dates (Dec 2025 – Sep 2026), standard fonts, supported-keyword visibility and zero leaked gap skills. |
-| 7. Deliver | Single-file DOCX/PDF from the radar card, or one ZIP containing every resume, its captured JD, its JSON analysis, `ats-audit.csv` and `START_HERE.md`. |
+| 5. Choose the layout | The posting is routed to one of six role families (MIS/reporting, operations, BI/reporting, technical analytics, finance/risk, general analytics), which selects one of four designs: `shareable` (Harvard-style, centred header, ruled caps headings), `modern` (left-aligned), `technical` (skills + projects first), `operations` (achievements-first). The UI shows the sentence that drove the choice. `classic` and `professional` remain manual overrides; `auto` is the default. |
+| 6. Compose and render | The summary is written from the JD and the family (four slots per family, so MIS and Operations never read alike); skills are grouped, bullets selected, projects mixed and certifications ordered per posting. All designs are single-column, ATS-safe, A4, no tables/images/icons. A density ladder (probe → `compact` → `tight`) guarantees one page. |
+| 7. Audit the output | Every file is reopened and checked: valid container, page count, headings, machine-readable contact, corrected Startek dates (Dec 2025 – Sep 2026), standard fonts, supported-keyword visibility and zero leaked gap skills. |
+| 8. Pre-check the gates | Knockout questions (years, location, degree, licence, shift, work authorisation) are tested against the posting, sorted BLOCKED→RISK→PASS, each with the JD sentence as evidence and what to do about it. |
+| 9. Deliver | Single-file DOCX/PDF, a matching cover letter (pdf/docx/txt), or one ZIP containing every resume, its cover letter, captured JD, JSON analysis, `ats-audit.csv` and `START_HERE.md`. |
 
 Honesty rules that the factory inherits and the tests enforce:
 
 - No missing skill, employer, degree, date or metric is ever added to a resume.
+- A layout is chosen for readability, never to hide a gap; the same posting downloaded in two templates differs in structure, not in claims.
 - A posting whose captured description is too thin is still processed, but the UI labels it and the ZIP `analysis.json` records `thin_description: true`; the full JD should be re-run through the Resume Studio before applying.
 - Readiness percentages are deterministic profile-vs-JD diagnostics, not employer ATS scores, and no ATS pass or interview is guaranteed.
 
@@ -50,8 +54,13 @@ Honesty rules that the factory inherits and the tests enforce:
 |---|---|
 | `GET /api/resume/factory/jobs` | Live jobs with per-posting readiness, matched/partial/gap evidence and template options |
 | `GET /api/resume/factory/job/{id}` | Full analysis plus the ATS parser audit for one posting, without downloading |
-| `POST /api/resume/factory/download` | One tailored DOCX or PDF for a single live job (`job_id`, `file_format`, `template`) |
-| `POST /api/resume/factory/bundle` | ZIP of tailored resumes with JDs, analyses, `ats-audit.csv` and an index |
+| `POST /api/resume/factory/download` | One tailored DOCX/PDF for a live job, or its cover letter (`job_id`, `file_format`, `template`, `document=resume\|cover_letter`) |
+| `POST /api/resume/factory/bundle` | ZIP of tailored resumes, cover letters, JDs, analyses, `ats-audit.csv` and an index |
+| `GET /api/resume/factory/job/{id}/interview-prep` | Questions built from that posting's evidence |
+| `GET /api/resume/factory/job/{id}/referral-note` | Short outreach note for a referral or recruiter DM |
+| `GET /api/resume/stack` · `POST /api/resume/stack/attach` | Fingerprinted (SHA-256) record of every generated file, attachable to a pipeline card |
+| `GET /api/follow-ups` · `POST /api/jobs/{id}/follow-up` | Follow-up queue (overdue / due / soon, weekday-aware) and per-job follow-up dates |
+| `GET /api/insights/funnel` · `/gaps` · `/reposts` | Application funnel, repeated JD gaps → roadmap, duplicate postings / ghost-job scan |
 
 ## Data-integrity policy
 

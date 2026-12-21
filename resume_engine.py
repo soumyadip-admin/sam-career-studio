@@ -143,6 +143,16 @@ PROJECT = {
     ],
 }
 
+# Verified, resume-sourced achievements. Used only by the layout that shows an
+# achievements block; every number below already appears in the supplied resume.
+ACHIEVEMENTS = [
+    {"metric": "700,000+ records", "text": "Analyzed and validated 700,000+ records across automotive, financial, telecom, retail and aviation datasets."},
+    {"metric": "30% less manual reporting", "text": "Automated a monthly performance-reporting suite with Excel macros and query optimization, cutting manual reporting time by 30%."},
+    {"metric": "99.5% data accuracy", "text": "Implemented data-validation rules and audit trails supporting 99.5% data accuracy across reporting systems."},
+    {"metric": "25% faster reports", "text": "Documented indexing and query-optimization changes associated with 25% faster report generation."},
+    {"metric": "15% better data quality", "text": "Resolved data discrepancies through root-cause analysis, improving data quality by 15% at Alorica."},
+]
+
 BASE_SKILLS = [
     "Advanced Excel", "Pivot Tables", "VLOOKUP", "Excel Macros", "Excel Automation",
     "Power Query", "Power BI", "Dashboard Development", "Data Visualization",
@@ -454,7 +464,7 @@ def rank_portfolio_projects(job_title: str, description: str = "", limit: int = 
         hits = sum(1 for keyword in project["keywords"] if _contains(hay, keyword))
         scored.append((hits, -index, project))
     scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    limit = max(0, min(limit, len(scored)))
+    limit = len(scored) if limit is None else max(0, min(limit, len(scored)))
     selected = []
     for hits, _, project in scored[:limit]:
         selected.append({**project, "relevance_hits": hits})
@@ -617,7 +627,7 @@ def build_docx(
     company: str,
     description: str,
     template: str = "classic",
-    project_limit: int = 2,
+    project_limit: int | None = None,
     compact: bool = False,
 ) -> tuple[bytes, dict]:
     from docx import Document
@@ -626,8 +636,18 @@ def build_docx(
     from docx.oxml.ns import qn
     from docx.shared import Inches, Pt, RGBColor
 
+    from resume_design import NEW_TEMPLATES
+    if (template or "").lower() in NEW_TEMPLATES:
+        from resume_design import build_design_payload
+        from resume_render import render_docx
+
+        payload = build_design_payload(job_title, company, description, template=template,
+                                       project_limit=project_limit, compact=compact)
+        return render_docx(payload), payload["analysis"]
+
     analysis = analyze_job(job_title, company, description)
-    data = build_resume_payload(job_title, company, description, analysis, template=template, project_limit=project_limit)
+    data = build_resume_payload(job_title, company, description, analysis, template=template,
+                                project_limit=project_limit if project_limit is not None else 2)
     style = template_style(template)
     accent = RGBColor(*style["accent"])
     font_name = style["font"]
@@ -736,7 +756,7 @@ def build_pdf(
     company: str,
     description: str,
     template: str = "classic",
-    project_limit: int = 2,
+    project_limit: int | None = None,
     compact: bool = False,
 ) -> tuple[bytes, dict]:
     from reportlab.lib import colors
@@ -746,8 +766,18 @@ def build_pdf(
     from reportlab.lib.units import mm
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, ListFlowable, ListItem, KeepTogether
 
+    from resume_design import NEW_TEMPLATES
+    if (template or "").lower() in NEW_TEMPLATES:
+        from resume_design import build_design_payload
+        from resume_render import render_pdf
+
+        payload = build_design_payload(job_title, company, description, template=template,
+                                       project_limit=project_limit, compact=compact)
+        return render_pdf(payload), payload["analysis"]
+
     analysis = analyze_job(job_title, company, description)
-    data = build_resume_payload(job_title, company, description, analysis, template=template, project_limit=project_limit)
+    data = build_resume_payload(job_title, company, description, analysis, template=template,
+                                project_limit=project_limit if project_limit is not None else 2)
     style = template_style(template)
     accent = colors.HexColor(style["accent_hex"])
     scale = 0.94 if compact else 1.0

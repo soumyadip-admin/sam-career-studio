@@ -177,7 +177,9 @@ class FactoryApiTests(unittest.TestCase):
             self.assertTrue(item["tailorable"])
             self.assertGreater(item["score"], 0)
             self.assertIn("missing", item)
-        self.assertEqual({template["key"] for template in payload["templates"]}, {"classic", "professional"})
+        template_keys = {template["key"] for template in payload["templates"]}
+        self.assertTrue({"auto", "shareable", "modern", "technical", "operations"} <= template_keys)
+        self.assertTrue({"classic", "professional"} <= template_keys)
         self.assertIn("never written into a file", payload["profile_note"])
 
     def test_single_job_download_returns_a_tailored_file(self):
