@@ -334,3 +334,19 @@ footer{min-height:120px;border-top:1px solid var(--line);padding:35px clamp(20px
 .assistant-msg.user .msg-body{color:#f4e7dc}
 .assistant-cites span{cursor:default}
 .desk-stats{opacity:.8;min-height:10px}
+
+/* Daily sending panel */
+.send-panel{border-radius:16px;padding:18px;display:grid;gap:10px}
+.send-meter{display:grid;gap:5px}
+.send-meter-track{height:6px;border-radius:20px;background:rgba(255,255,255,.07);overflow:hidden}
+.send-meter-track span{display:block;height:100%;width:0;border-radius:20px;
+  background:linear-gradient(90deg,var(--orange2),var(--orange));transition:width .4s ease}
+.send-meter small{font:6.8px var(--mono);letter-spacing:.05em;color:#8b8f95}
+.send-meta{display:flex;flex-wrap:wrap;gap:5px}
+.send-meta span{border:1px solid var(--line);border-radius:20px;padding:2px 6px;font-size:6.6px;color:#8b8f95}
+.send-blockers{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.send-blockers li{border:1px solid var(--line);border-radius:10px;padding:7px 9px;display:grid;gap:3px;font-size:7px;line-height:1.5}
+.send-blockers li b{color:#e2dfd9;font-size:7.4px;font-weight:600}
+.send-blockers li span{color:#8b8f95}
+.send-blockers li.blocking{border-color:rgba(239,108,100,.35);background:rgba(239,108,100,.05)}
+.send-blockers li.soft{border-color:rgba(82,213,154,.28);background:rgba(82,213,154,.04)}

@@ -391,6 +391,63 @@ REF_RE = re.compile(r"\[([ERLJI])(\d+)\]")
 _CACHE: dict[str, tuple[float, dict]] = {}
 _STATS = {"calls": 0, "fallbacks": 0, "last_error": "", "last_call_at": "", "last_ms": 0}
 _KEY_CHECK: dict[str, object] = {"at": 0.0, "result": {}}
+_MODELS: dict[str, object] = {"at": 0.0, "models": [], "resolved": {}, "error": ""}
+
+# Gemini retires model ids; ask the API what this key can actually use instead of guessing.
+MODEL_FALLBACKS = ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest", "gemini-2.5-pro")
+
+
+def available_models(key: str, force: bool = False) -> dict:
+    """List the models a key can call ``generateContent`` on (cached for 10 minutes)."""
+    now = time.monotonic()
+    if not force and _MODELS["models"] and (now - float(_MODELS["at"] or 0)) < 600:
+        return {"models": _MODELS["models"], "error": _MODELS["error"]}
+    names: list[str] = []
+    error = ""
+    try:
+        response = _request("GET", "https://generativelanguage.googleapis.com/v1beta/models",
+                            params={"key": key, "pageSize": 100}, timeout=15)
+        if getattr(response, "status_code", 500) >= 400:
+            error = f"HTTP {response.status_code}: {_error_text(response)}"
+        else:
+            for item in (response.json() or {}).get("models") or []:
+                name = str(item.get("name") or "").split("/")[-1]
+                methods = item.get("supportedGenerationMethods") or []
+                if name and (not methods or "generateContent" in methods):
+                    names.append(name)
+    except Exception as exc:  # noqa: BLE001 - reported through status/check
+        error = str(exc)[:200]
+    if names:
+        error = ""
+    _MODELS.update({"at": now, "models": names, "error": error})
+    return {"models": names, "error": error}
+
+
+def resolve_model(provider: str, key: str, force: bool = False) -> str:
+    """Pick a model the key can actually use, preferring the configured id when it is live."""
+    configured = model_for(provider)
+    if provider != "gemini":
+        return configured
+    cached = (_MODELS.get("resolved") or {}).get(provider)
+    if cached and _MODELS.get("config_of") == configured and not force:
+        return cached
+    listed = available_models(key, force=force)
+    names = listed["models"]
+    if not names:
+        return configured
+    if configured in names:
+        _MODELS.update({"resolved": {**(_MODELS.get("resolved") or {}), "gemini": configured},
+                        "config_of": configured})
+        return configured
+    for candidate in (configured, *MODEL_FALLBACKS):
+        if candidate in names:
+            _MODELS.update({"resolved": {**(_MODELS.get("resolved") or {}), "gemini": candidate},
+                            "config_of": configured})
+            return candidate
+    flash = [name for name in names if "flash" in name.lower()]
+    chosen = (flash or names)[0]
+    _MODELS.update({"resolved": {**(_MODELS.get("resolved") or {}), "gemini": chosen}, "config_of": configured})
+    return chosen
 
 
 def mode() -> str:
@@ -606,6 +663,16 @@ def _call_gemini(key: str, model: str, system: str, question: str, history: list
         "POST",
         f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
         params={"key": key}, json=body, timeout=25)
+    if getattr(response, "status_code", 500) in (404, 400) and "model" in _error_text(response).lower():
+        # The configured model id is retired or unknown — ask the API what is live and retry once.
+        fallback = resolve_model("gemini", key, force=True)
+        if fallback and fallback != model:
+            _STATS["model_switched_to"] = fallback
+            response = _request_with_retry(
+                "POST",
+                f"https://generativelanguage.googleapis.com/v1beta/models/{fallback}:generateContent",
+                params={"key": key}, json=body, timeout=25)
+            model = fallback
     if getattr(response, "status_code", 500) >= 400:
         raise RuntimeError(f"Gemini HTTP {response.status_code}: {_error_text(response)}")
     payload = response.json()
@@ -688,6 +755,8 @@ def answer(con: sqlite3.Connection, question: str, use_llm: bool = True,
             note = "ASSISTANT_MODE=builtin, so only the built-in engine runs."
         return {**built, "engine": "builtin", "model": "", "used_llm": False, "followups": [], "note": note}
 
+    if provider == "gemini":
+        model = resolve_model("gemini", key)
     key_hash = _cache_key(provider, model, question, history)
     cached = _CACHE.get(key_hash)
     ttl = float(os.getenv("ASSISTANT_CACHE_SECONDS", "90") or 90)
@@ -750,9 +819,19 @@ def check_key(force: bool = False) -> dict:
     started = time.monotonic()
     try:
         if provider == "gemini":
-            response = _request(
-                "GET", f"https://generativelanguage.googleapis.com/v1beta/models/{result['model']}",
-                params={"key": key}, timeout=12)
+            listed = available_models(key, force=True)
+            result["latency_ms"] = int((time.monotonic() - started) * 1000)
+            result["models"] = listed["models"][:12]
+            if listed["models"]:
+                result["model"] = resolve_model("gemini", key, force=False)
+                result["ok"] = True
+                if result["model"] != model_for("gemini"):
+                    result["note"] = (f"Configured GEMINI_MODEL ({model_for('gemini')}) is not offered by this key, "
+                                      f"so the desk uses {result['model']}.")
+            else:
+                result["error"] = listed["error"] or "This key cannot list any Gemini model."
+            _KEY_CHECK.update({"at": now, "result": result})
+            return result
         else:
             response = _request("GET", "https://api.openai.com/v1/models",
                                 headers={"Authorization": f"Bearer {key}"}, timeout=12)
@@ -771,10 +850,11 @@ def status(con: sqlite3.Connection) -> dict:
     provider, _key = llm_available()
     data = facts(con)
     cached_check = _KEY_CHECK.get("result") or {}
+    resolved = ((_MODELS.get("resolved") or {}).get(provider) or model_for(provider)) if provider else ""
     return {
         "engine": provider or "builtin",
         "provider": provider,
-        "model": model_for(provider),
+        "model": resolved,
         "llm_ready": bool(provider) and mode() != "builtin",
         "key_present": bool(provider),
         "mode": mode(),

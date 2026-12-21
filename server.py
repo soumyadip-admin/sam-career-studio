@@ -1809,6 +1809,142 @@ def desk_summary():
         con.close()
 
 
+
+# ---------------------------------------------------------------------------
+# The daily loop over HTTP: external cron, manual "send now", diagnostics
+# ---------------------------------------------------------------------------
+class CronTickRequest(BaseModel):
+    per_run: int = Field(default=4, ge=1, le=20)
+    discover: bool = True
+    mailbox: bool = True
+    send: bool = True
+    dry_run: bool = False
+    force_window: bool = False
+
+
+@app.post("/api/cron/tick")
+def cron_tick(payload: CronTickRequest = CronTickRequest()):
+    """One idempotent pass: discover published addresses, read replies, send a slice.
+
+    Point a scheduler at this (GitHub Actions / Render cron / cron-job.org) with the
+    X-App-Key header. Every pass is capped, so running it often is safe.
+    """
+    con = connect()
+    try:
+        leads_engine.ensure_schema(con)
+        mailbox_engine.ensure_schema(con)
+        outreach_auto.ensure_schema(con)
+        result = outreach_auto.daily_tick(con, per_run=payload.per_run, discover=payload.discover,
+                                          mailbox=payload.mailbox, send=payload.send,
+                                          dry_run=payload.dry_run, force_window=payload.force_window)
+    finally:
+        con.close()
+    return result
+
+
+@app.get("/api/outreach/diagnostics")
+def outreach_diagnostics():
+    """Why nothing was sent, what is queued, and the exact fix for each blocker."""
+    con = connect()
+    try:
+        outreach_auto.ensure_schema(con)
+        return outreach_auto.diagnostics(con)
+    finally:
+        con.close()
+
+
+@app.post("/api/outreach/send-now")
+def outreach_send_now(per_run: int = 4, dry_run: bool = False):
+    """Send right now, ignoring the window but never the daily cap."""
+    con = connect()
+    try:
+        outreach_auto.ensure_schema(con)
+        return outreach_auto.daily_tick(con, per_run=per_run, send=True, dry_run=dry_run, force_window=True,
+                                        discover=False, mailbox=True)
+    finally:
+        con.close()
+
+
+LEDGER_TABLES = ["outreach_emails", "recruiter_leads", "email_replies", "recruiter_contacts"]
+
+
+@app.get("/api/state/export")
+def state_export(tables: str = ""):
+    """A JSON snapshot of the records worth keeping if the host has no persistent disk.
+
+    ``?tables=outreach_emails,recruiter_leads`` exports just the send ledger, which is what
+    stops the app emailing the same recruiter twice after a host restarts with a fresh disk.
+    """
+    con = connect()
+    con.row_factory = sqlite3.Row
+    try:
+        leads_engine.ensure_schema(con)
+        mailbox_engine.ensure_schema(con)
+        outreach_auto.ensure_schema(con)
+        requested = [name.strip() for name in (tables or "").split(",") if name.strip()]
+        payload_tables = requested or ["live_scraped_jobs", "recruiter_contacts", "outreach_emails",
+                                       "recruiter_leads", "email_replies", "interviews", "jobs",
+                                       "follow_ups", "resume_artifacts"]
+        payload = {"exported_at": datetime.now(timezone.utc).isoformat(),
+                   "tables": {}}
+        for table in payload_tables:
+            try:
+                payload["tables"][table] = [dict(row) for row in con.execute(f"SELECT * FROM {table}")]
+            except sqlite3.Error:
+                payload["tables"][table] = []
+    finally:
+        con.close()
+    return payload
+
+
+class StateImportRequest(BaseModel):
+    tables: dict[str, list[dict]] = Field(default_factory=dict)
+    replace: bool = False
+
+
+@app.post("/api/state/import")
+def state_import(payload: StateImportRequest):
+    """Restore rows produced by /api/state/export (used after a host wipes the disk)."""
+    allowed = {"live_scraped_jobs", "recruiter_contacts", "outreach_emails", "recruiter_leads",
+               "email_replies", "interviews", "jobs", "follow_ups", "resume_artifacts"}
+    con = connect()
+    con.row_factory = sqlite3.Row
+    restored: dict[str, int] = {}
+    try:
+        leads_engine.ensure_schema(con)
+        mailbox_engine.ensure_schema(con)
+        outreach_auto.ensure_schema(con)
+        for table, rows in (payload.tables or {}).items():
+            if table not in allowed or not rows:
+                continue
+            columns = [info["name"] for info in con.execute(f"PRAGMA table_info({table})")]
+            written = 0
+            for row in rows:
+                keys = [key for key in row if key in columns]
+                if not payload.replace:
+                    # let the target database assign its own ids; a restored row must not
+                    # overwrite a different posting that happens to reuse the id
+                    keys = [key for key in keys if key != "id"]
+                if "job_id" in keys and row.get("job_id") is not None:
+                    exists = con.execute("SELECT 1 FROM live_scraped_jobs WHERE id=?", (row["job_id"],)).fetchone()
+                    if not exists:
+                        keys = [key for key in keys if key != "job_id"]
+                if not keys:
+                    continue
+                verb = "INSERT OR REPLACE" if payload.replace else "INSERT OR IGNORE"
+                try:
+                    con.execute(f"{verb} INTO {table}({','.join(keys)}) VALUES({','.join('?' * len(keys))})",
+                                tuple(row[key] for key in keys))
+                    written += 1
+                except sqlite3.Error:
+                    continue
+            restored[table] = written
+        con.commit()
+    finally:
+        con.close()
+    return {"restored": restored, "message": "State restored; the send log now blocks duplicate addresses."}
+
+
 @app.get("/api/insights/funnel")
 def insight_funnel():
     con = connect()

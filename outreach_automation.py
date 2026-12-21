@@ -196,7 +196,8 @@ def report(con: sqlite3.Connection, limit: int = 14) -> list[dict]:
 
 
 def run(con: sqlite3.Connection, reason: str = "manual", dry_run: bool = False,
-        limit: int | None = None, settings_override: dict | None = None) -> dict:
+        limit: int | None = None, settings_override: dict | None = None,
+        max_sends: int | None = None) -> dict:
     """Send today's batch. Returns a report; never raises for a single bad posting."""
     config = {**settings(con), **(settings_override or {})}
     cap = int(limit or config["daily_cap"])
@@ -217,6 +218,9 @@ def run(con: sqlite3.Connection, reason: str = "manual", dry_run: bool = False,
 
     target = outreach_engine.settings()
     queue = candidates(con, limit=remaining, min_score=config["min_score"])
+    if max_sends is not None:
+        # One cron pass sends a slice; the daily cap still governs the day.
+        queue = queue[:max(0, int(max_sends))]
     for index, job in enumerate(queue):
         attempt += 1
         title = job.get("title") or "Data Analyst"
@@ -393,8 +397,9 @@ def _kv(con: sqlite3.Connection, key: str) -> str:
 
 
 def _set_kv(con: sqlite3.Connection, key: str, value: str) -> None:
-    con.execute("""INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
-                (key, value))
+    con.execute("""INSERT INTO settings(key,value,updated_at) VALUES(?,?,?)
+                   ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
+                (key, value, _now().isoformat()))
     con.commit()
 
 
@@ -405,13 +410,15 @@ def _discovery_due(con: sqlite3.Connection, local: datetime) -> bool:
     return last[:10] != local.date().isoformat() and local.hour >= 8
 
 
-def _run_discovery(con: sqlite3.Connection) -> None:
+def _run_discovery(con: sqlite3.Connection) -> dict:
     try:
         import recruiter_leads as leads
-        leads.run(con)
+        result = leads.run(con)
         _set_kv(con, "leads_last_run", _now().isoformat())
-    except Exception:
-        pass
+        return {"ran": True, "message": result.get("message"), "leads_new": result.get("leads_new"),
+                "jobs_scanned": result.get("jobs_scanned")}
+    except Exception as error:  # noqa: BLE001 - a failed crawl must not kill the day
+        return {"ran": False, "error": str(error)[:200]}
 
 
 def _mailbox_due(con: sqlite3.Connection, local: datetime) -> bool:
@@ -425,15 +432,135 @@ def _mailbox_due(con: sqlite3.Connection, local: datetime) -> bool:
     return (_now() - previous).total_seconds() >= 1800
 
 
-def _sync_mailbox(con: sqlite3.Connection) -> None:
+def _sync_mailbox(con: sqlite3.Connection) -> dict:
     try:
         import mailbox as mailbox_engine
         if not mailbox_engine.settings()["configured"]:
-            return
-        mailbox_engine.sync(con)
+            return {"ran": False, "error": "IMAP needs SMTP_USER and SMTP_PASSWORD (a Gmail App Password)."}
+        result = mailbox_engine.sync(con)
         _set_kv(con, "mailbox_last_sync", _now().isoformat())
+        return {"ran": True, "stored": result.get("stored"), "fetched": result.get("fetched"),
+                "needs_reply": result.get("needs_reply"), "error": result.get("error", "")}
+    except Exception as error:  # noqa: BLE001
+        return {"ran": False, "error": str(error)[:200]}
+
+
+# ---------------------------------------------------------------------------
+# The daily loop: discover addresses, read replies, send the capped batch
+# ---------------------------------------------------------------------------
+def diagnostics(con: sqlite3.Connection) -> dict:
+    """Plain-language answer to "why has nothing been sent?" with the exact fix."""
+    config = settings(con)
+    target = outreach_engine.settings()
+    sent = sent_today(con)
+    queue = candidates(con, limit=config["daily_cap"], min_score=config["min_score"])
+    blockers: list[dict] = []
+    if not target["configured"]:
+        blockers.append({
+            "code": "smtp_missing", "blocking": True,
+            "message": "No SMTP credentials on this deployment, so nothing can physically be sent.",
+            "fix": ("Render → Environment → add SMTP_USER (soumyadipsarkar2106@gmail.com) and SMTP_PASSWORD "
+                    "(a 16-character Gmail App Password), then let it redeploy."),
+        })
+    if not queue:
+        blockers.append({
+            "code": "empty_queue", "blocking": True,
+            "message": "No posting in the queue has a verified recruiter address yet.",
+            "fix": ("Press “Find addresses” in the AI desk — discovery stores only addresses a posting or an "
+                    "employer page publishes, and auto-approves hiring mailboxes."),
+        })
+    if not config["auto_enabled"]:
+        blockers.append({"code": "automation_off", "blocking": True,
+                         "message": "Automation is switched off in settings.",
+                         "fix": "Turn it back on in the Outreach tab."})
+    if not in_window(config):
+        blockers.append({"code": "outside_window", "blocking": True,
+                         "message": f"Outside the sending window ({config['window_start']}–{config['window_end']} IST).",
+                         "fix": "The hourly tick sends inside the window; widen it in the Outreach tab if needed."})
+    if sent >= config["daily_cap"]:
+        blockers.append({"code": "cap_reached", "blocking": True,
+                         "message": f"Daily cap reached ({sent}/{config['daily_cap']}).",
+                         "fix": "Nothing more is sent today — this is the 20/day safety cap."})
+    last_run = (report(con, limit=1) or [None])[0]
+    last_tick = _kv(con, "last_tick_at")
+    return {
+        "configured": target["configured"],
+        "smtp": {"user": target.get("user") or "", "host": target.get("host") or "",
+                 "port": target.get("port") or "", "delivery": target["delivery"]},
+        "cap": config["daily_cap"],
+        "sent_today": sent,
+        "remaining_today": max(0, config["daily_cap"] - sent),
+        "window": f"{config['window_start']}–{config['window_end']} IST",
+        "in_window": in_window(config),
+        "queue_size": len(queue),
+        "queue": [{"title": job.get("title"), "company": job.get("company"), "to": job.get("recruiter_email")}
+                  for job in queue[:8]],
+        "auto_enabled": config["auto_enabled"],
+        "last_run": last_run,
+        "last_tick_at": last_tick,
+        "blockers": blockers,
+        "ready": not any(item["blocking"] for item in blockers),
+    }
+
+
+
+def daily_tick(con: sqlite3.Connection, per_run: int = 4, discover: bool = True,
+               mailbox: bool = True, send: bool = True, dry_run: bool = False,
+               force_window: bool = False, gap_seconds: int = 0) -> dict:
+    """One idempotent pass of the whole loop: find addresses, read replies, send a slice.
+
+    Safe to call every 15 minutes from an external cron (the free Render instance
+    sleeps, so a background thread alone cannot be trusted). Each pass sends at
+    most ``per_run`` emails and the hard daily cap still wins, so a day of hourly
+    ticks lands at or below 20 sends with natural spacing in between.
+    """
+    ensure_schema(con)
+    started = _now().isoformat()
+    local = _ist()
+    result: dict = {"started_at": started, "per_run": per_run, "discovery": None, "mailbox": None, "batch": None}
+    if discover and (force_window or _discovery_due(con, local)):
+        result["discovery"] = _run_discovery(con)
+    if mailbox and _mailbox_due(con, local):
+        result["mailbox"] = _sync_mailbox(con)
+    if send:
+        config = settings(con)
+        remaining = max(0, int(config["daily_cap"]) - sent_today(con))
+        # A manual "send now" may run outside the window; the daily cap still applies.
+        # Ticks send a small slice back-to-back: the spacing comes from the tick interval,
+        # not from a sleep that would hold the HTTP request open for minutes.
+        side = {"gap_seconds": str(max(0, gap_seconds))}
+        if force_window:
+            side.update({"window_start": "00:00", "window_end": "23:59"})
+        if remaining == 0:
+            result["batch"] = {"ran": False, "reason": f"daily cap reached ({config['daily_cap']}/{config['daily_cap']})",
+                               "sent": 0, "entries": []}
+        else:
+            result["batch"] = run(con, reason="daily", dry_run=dry_run, max_sends=per_run,
+                                  settings_override=side)
+    result["finished_at"] = _now().isoformat()
+    result["diagnostics"] = diagnostics(con)
+    _set_kv(con, "last_tick_at", result["finished_at"])
+    try:
+        _set_kv(con, "last_tick_report", json.dumps({
+            "at": result["finished_at"],
+            "sent": (result.get("batch") or {}).get("sent"),
+            "skipped": (result.get("batch") or {}).get("skipped"),
+            "reason": (result.get("batch") or {}).get("reason"),
+            "message": (result.get("batch") or {}).get("message"),
+            "discovery": (result.get("discovery") or {}).get("message"),
+            "mailbox": (result.get("mailbox") or {}).get("stored"),
+        })[:4000])
     except Exception:
         pass
+    batch = result.get("batch") or {}
+    if batch.get("sent"):
+        result["message"] = f"Sent {batch['sent']} email(s) this pass. " + str(batch.get("message") or "")
+    elif batch.get("ran") and batch.get("dry_run"):
+        result["message"] = "Dry pass: " + str(batch.get("message") or "")
+    else:
+        result["message"] = ("Nothing sent this pass: "
+                             + str(batch.get("reason") or (batch.get("message") or "no queued posting")))
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -462,13 +589,8 @@ def start_scheduler(get_connection, hour: int = 10, poll_seconds: int = 900) -> 
                 try:
                     ensure_schema(con)
                     local = _ist()
-                    due = local.hour >= hour and not ran_today(con, "daily")
-                    if due:
-                        run(con, reason="daily")
-                    if _discovery_due(con, local):
-                        _run_discovery(con)
-                    if _mailbox_due(con, local):
-                        _sync_mailbox(con)
+                    if local.hour >= hour:
+                        daily_tick(con, per_run=4)
                 finally:
                     con.close()
             except Exception:

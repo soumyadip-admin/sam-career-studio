@@ -76,6 +76,9 @@ Honesty rules that the factory inherits and the tests enforce:
 | `POST /api/replies/{id}/handled` · `/draft` | Mark a reply handled; draft the answer from it |
 | `GET/POST /api/assistant` | Desk status (provider, model, key state, session stats) and grounded answers with history |
 | `POST /api/assistant/check` | One real call to the provider: does the pasted key work, and how fast |
+| `POST /api/cron/tick` | One capped pass: discover → send ≤4 → read replies (for external schedulers) |
+| `GET /api/outreach/diagnostics` · `POST /api/outreach/send-now` | Why nothing sent (with fixes); send now, cap still applies |
+| `GET /api/state/export` · `POST /api/state/import` | Ledger backup/restore for hosts without a persistent disk |
 | `POST /api/outreach/run-daily` | Run today's batch (dry run by default) |
 | `GET /api/cover-letters` · `GET /api/cover-letters/{id}/text` · `POST /api/cover-letters/bundle` | Every posting's letter, its text version, and a ZIP of all of them |
 | `GET/POST /api/interviews` · `PATCH/DELETE /api/interviews/{id}` · `GET /api/interviews/{id}/ics` | Interview tracker and calendar invites |
@@ -206,8 +209,69 @@ reports latency or the provider's error, **New chat**, per-answer **Copy**, foll
 the conversation persisted in the browser so a refresh does not lose it. Reply and lead cards also carry
 **Ask about this**, which asks the desk about that specific row.
 
+**Model ids are resolved, not assumed.** Gemini retires model names, so the desk asks
+`GET /v1beta/models` what the key can actually call, keeps your `GEMINI_MODEL` when it is still offered, and
+otherwise picks the best live Flash model (falling back to a 404 retry mid-answer). **Test key** reports the
+model it settled on and every model the key can see — so a retired id never quietly turns the assistant off.
+
 Without a key everything still works — the deterministic engine answers from the same rows and labels itself
 `built-in engine`.
+
+For local demos, `python scripts/seed_demo.py` inserts five fictional postings that publish fictional
+addresses, plus a couple of sends and replies, so the desk has something to show. Never run it against a real
+workspace.
+
+## Unattended daily sending — the 20/day loop
+
+The point of the whole pipeline is that nobody has to sit in front of it: every pass finds the addresses
+employers publish, sends the next slice of tailored emails, and reads whatever came back.
+
+**One pass = discover → send → read replies**
+
+```
+discover published addresses  →  queue the postings that have a verified address
+        ↓                                ↓
+new addresses auto-approved        send up to 4 emails (resume + cover letter attached)
+        ↓                                ↓
+posting's contact updated          hard stop at 20 for the day, one email per address, ever
+        ↓
+read the inbox read-only over IMAP, classify each reply, pause follow-ups
+```
+
+`POST /api/cron/tick` runs that pass and is idempotent: it can be called every few minutes, and the daily cap
+plus the per-pass slice decide the volume. `daily_tick()` in `outreach_automation.py` is the same code the
+in-process scheduler uses.
+
+**Why an external cron, not a background thread.** A free Render instance sleeps after 15 minutes of
+inactivity, which also resets its disk, so a daemon thread inside the app cannot be relied on. The workflow
+`.github/workflows/daily-outreach.yml` wakes the service five times a day (09:45 → 17:45 IST), and each wake
+runs one capped pass:
+
+| Time (IST) | What happens |
+| --- | --- |
+| 09:45, 11:45, 13:45, 15:45, 17:45 | wake → restore ledger → one pass of up to 4 emails → persist ledger |
+
+Five passes × 4 = the 20/day budget, spread across the working window. The cap is enforced from the send log,
+so a sixth pass cannot overshoot.
+
+**The send ledger survives restarts.** Because a free host can wipe the disk, the workflow keeps the important
+rows — `outreach_emails`, `recruiter_leads`, `email_replies`, `recruiter_contacts` — on an orphan branch
+`outreach-state` (`GET /api/state/export?tables=…` ➜ `POST /api/state/import`). Replaying them first is what
+stops the app emailing the same recruiter twice after a restart. Import never reuses the source ids, so a stale
+id cannot overwrite an unrelated row. With a persistent disk you can skip all of this: mount it and set
+`DATABASE_PATH=/var/data/career_engine.db`.
+
+**Two secrets the workflow needs** (Settings → Secrets and variables → Actions):
+
+| Secret | Value |
+| --- | --- |
+| `APP_URL` | `https://sam-career-studio.onrender.com` |
+| `APP_ACCESS_KEY` | the same value you set in Render → Environment |
+
+**Everything the tab tells you.** `GET /api/outreach/diagnostics` answers "why has nothing been sent?" in
+plain language: SMTP present or not, cap used, queue size, window, whether automation is on, the last batch, and
+for each blocker the exact fix. The AI desk shows it as a meter with **Send the batch now** (ignores the window,
+never the cap), **Dry run** (says exactly what would go out, sends nothing) and **Refresh**.
 
 ## Data-integrity policy
 
