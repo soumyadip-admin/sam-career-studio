@@ -12,3 +12,6 @@ __pycache__/
 # Generated resume samples / downloads (see README → Resume Factory)
 demo/
 *.zip
+
+# Local secrets (SMTP credentials) — use .env.example as the template
+.env

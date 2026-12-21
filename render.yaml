@@ -12,3 +12,12 @@ services:
         value: 3.12.7
       - key: APP_ACCESS_KEY
         sync: false
+      # Recruiter outreach (optional). Without these the Outreach section uses prefilled Gmail links.
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_HOST
+        value: smtp.gmail.com
+      - key: SMTP_PORT
+        value: "587"

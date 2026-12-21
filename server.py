@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field, HttpUrl
 
 from init_db import DB_PATH, init_db
 from scanner import SCAN_LOCK, run_full_scan
-from resume_engine import analyze_job, build_docx, build_pdf, safe_filename, template_style
+from resume_engine import CONTACT, analyze_job, build_docx, build_pdf, safe_filename, template_style
 from resume_factory import (
     DEFAULT_TEMPLATE,
     TEMPLATE_KEYS,
@@ -34,9 +34,10 @@ from resume_factory import (
     knockout_check,
     knockout_summary,
 )
-from resume_design import LAYOUTS, choose_layout
+from resume_design import LAYOUTS, choose_layout, build_design_payload
 import resume_stack as stack_store
 import resume_insights as insights
+import outreach as outreach_engine
 
 BASE_DIR = Path(__file__).resolve().parent
 BUILD_ID = "2026.12.21-resume-factory.1"
@@ -1045,6 +1046,230 @@ def set_follow_up(job_id: int, payload: FollowUpRequest):
     finally:
         con.close()
     return {"job_id": job_id, "follow_up_on": target, "note": payload.note}
+
+
+
+# ---------------------------------------------------------------------------
+# Recruiter outreach: email drafts, delivery and the send log
+# ---------------------------------------------------------------------------
+def _outreach_connection() -> sqlite3.Connection:
+    con = connect()
+    outreach_engine.ensure_schema(con)
+    return con
+
+
+def _job_design_payload(job: dict) -> dict:
+    jd_text, _thin = job_jd_text(job)
+    payload = build_design_payload(job.get("title") or "Data Analyst", job.get("company") or "", jd_text)
+    payload["knockout"] = knockout_summary(knockout_check(job, payload["analysis"]))
+    return payload
+
+
+@app.get("/api/outreach/settings")
+def outreach_settings():
+    """Whether this deployment can send mail itself, and how to enable it."""
+    config = outreach_engine.settings()
+    config["kinds"] = [{"key": key, **value} for key, value in outreach_engine.KINDS.items()]
+    config["sender"] = {"name": outreach_engine.SENDER_NAME, "email": outreach_engine.SENDER_EMAIL,
+                        "phone": CONTACT["phone"], "location": CONTACT["location"]}
+    config["setup"] = [
+        "Create a Gmail App Password (Google Account → Security → 2-Step Verification → App passwords).",
+        "Set SMTP_USER=soumyadipsarkar2106@gmail.com and SMTP_PASSWORD=<the 16-character app password>.",
+        "Optional: SMTP_HOST (default smtp.gmail.com), SMTP_PORT (default 587), OUTREACH_REPLY_TO.",
+        "Restart the app. The Outreach section switches from Gmail links to direct sending automatically.",
+    ]
+    return config
+
+
+@app.get("/api/outreach/draft")
+def outreach_draft(job_id: int = Query(..., ge=1), kind: str = "application",
+                   recruiter_name: str = "", recruiter_email: str = "",
+                   attach_resume: bool = True, attach_cover: bool = True):
+    """A ready-to-read email for one live posting, grounded in the same evidence as the resume."""
+    job = factory_job(job_id)
+    payload = _job_design_payload(job)
+    contact = {"name": recruiter_name, "email": recruiter_email}
+    draft = outreach_engine.compose(job, payload, kind, contact, attach_resume, attach_cover)
+    draft["links"] = outreach_engine.compose_links(draft)
+    draft["readiness"] = payload["analysis"].get("score")
+    draft["knockout"] = payload.get("knockout")
+    draft["layout"] = {"key": payload["layout_key"], "label": payload["template_label"],
+                       "family": payload["family"], "family_label": payload["family_label"]}
+    draft["attachments_available"] = {
+        "resume": f"{outreach_engine.SENDER_NAME.replace(' ', '_')}_"
+                  f"{(job.get('company') or '').replace(' ', '_')}_"
+                  f"{(job.get('title') or '').replace(' ', '_')}_ATS.pdf",
+        "cover_letter": f"{outreach_engine.SENDER_NAME.replace(' ', '_')}_"
+                        f"{(job.get('company') or '').replace(' ', '_')}_"
+                        f"{(job.get('title') or '').replace(' ', '_')}_Cover_Letter.pdf",
+    }
+    return draft
+
+
+class OutreachSendRequest(BaseModel):
+    job_id: int = Field(ge=1)
+    kind: str = Field(default="application", max_length=30)
+    to: str = Field(default="", max_length=200)
+    cc: str = Field(default="", max_length=400)
+    subject: str = Field(default="", max_length=200)
+    body: str = Field(default="", max_length=12000)
+    recruiter_name: str = Field(default="", max_length=120)
+    recruiter_role: str = Field(default="", max_length=120)
+    attach_resume: bool = True
+    attach_cover: bool = True
+    mark_applied: bool = True
+    save_only: bool = False
+    follow_up_days: int = Field(default=7, ge=1, le=60)
+
+
+@app.post("/api/outreach/send")
+def outreach_send(payload: OutreachSendRequest):
+    """Send the email from the user's own mailbox, or hand back a prefilled Gmail draft."""
+    job = factory_job(payload.job_id)
+    design = _job_design_payload(job)
+    contact = {"name": payload.recruiter_name, "email": payload.to, "role": payload.recruiter_role}
+    draft = outreach_engine.compose(job, design, payload.kind, contact,
+                                    payload.attach_resume, payload.attach_cover)
+    if payload.subject.strip():
+        draft["subject"] = payload.subject.strip()
+    if payload.body.strip():
+        draft["body"] = payload.body.strip()
+        draft["body_html"] = outreach_engine.to_html(draft["body"])
+        draft["word_count"] = len(draft["body"].split())
+    links = outreach_engine.compose_links(draft)
+    config = outreach_engine.settings()
+
+    con = _outreach_connection()
+    try:
+        if payload.save_only:
+            entry = outreach_engine.log_email(con, job["id"], draft, "draft", "manual")
+            return {"sent": False, "provider": "draft", "log_id": entry["id"], "draft": draft,
+                    "message": "Draft saved. Nothing was sent.",
+                    "gmail_url": links["gmail"], "mailto": links["mailto"], "settings": config}
+        if payload.recruiter_name or payload.to:
+            outreach_engine.save_contact(con, job["id"], payload.recruiter_name, payload.to,
+                                         payload.recruiter_role)
+        if not draft["to"]:
+            entry = outreach_engine.log_email(con, job["id"], draft, "draft", "gmail_link",
+                                              error="No recipient yet")
+            return {"sent": False, "provider": "gmail_link", "message": "Add the recruiter's email first, "
+                    "or open the prefilled Gmail draft and choose the recipient there.",
+                    "gmail_url": links["gmail"], "mailto": links["mailto"], "log_id": entry["id"],
+                    "draft": draft, "settings": config}
+        if not config["configured"]:
+            entry = outreach_engine.log_email(con, job["id"], draft, "draft", "gmail_link",
+                                              error="SMTP not configured")
+            return {"sent": False, "provider": "gmail_link",
+                    "message": ("Saved as a draft and opened in Gmail: this deployment has no SMTP "
+                                "credentials, so you press Send yourself. Add SMTP_USER and "
+                                "SMTP_PASSWORD to send directly from the app."),
+                    "gmail_url": links["gmail"], "mailto": links["mailto"], "log_id": entry["id"],
+                    "draft": draft, "settings": config}
+
+        attachments: list[tuple[str, bytes, str]] = []
+        files = build_job_files(job, formats=("pdf",), template="auto", cover_letter=True)
+        if payload.attach_resume:
+            meta = files["files"]["pdf"]
+            attachments.append((meta["filename"], meta["content"], "application/pdf"))
+        if payload.attach_cover and files.get("cover_letter", {}).get("pdf"):
+            meta = files["cover_letter"]["pdf"]
+            attachments.append((meta["filename"], meta["content"], "application/pdf"))
+        try:
+            receipt = outreach_engine.send_smtp(draft, attachments, config)
+        except Exception as error:  # noqa: BLE001 - the reason is surfaced to the user verbatim
+            entry = outreach_engine.log_email(con, job["id"], draft, "failed", "smtp",
+                                              error=str(error)[:400])
+            raise HTTPException(502, f"Gmail rejected the message: {error}") from error
+
+        entry = outreach_engine.log_email(con, job["id"], draft, "sent", "smtp",
+                                          message_id=receipt["message_id"],
+                                          attachments=[name for name, _c, _m in attachments])
+        stack_store.ensure_schema(con)
+        for name, content, _mime in attachments:
+            stack_store.record(con, {"job": job, "template": files["template"],
+                                     "family": files["family"],
+                                     "analysis": files["analysis"],
+                                     "files": {"pdf": {"content": content, "filename": name}}},
+                               "pdf", kind="email_attachment")
+        pipeline_id, follow_up_on = None, None
+        if payload.mark_applied:
+            pipeline_id, follow_up_on = _mark_applied(con, job, payload.follow_up_days)
+    finally:
+        con.close()
+
+    return {"sent": True, "provider": "smtp", "message_id": receipt["message_id"],
+            "to": draft["to"], "subject": draft["subject"], "log_id": entry["id"],
+            "pipeline_job_id": pipeline_id, "follow_up_on": follow_up_on,
+            "attachments": [name for name, _c, _m in attachments],
+            "message": f"Sent to {draft['to']} from {receipt['from']}."}
+
+
+def _mark_applied(con: sqlite3.Connection, job: dict, follow_up_days: int) -> tuple[int | None, str | None]:
+    """Put the emailed posting on the pipeline as Applied and schedule one follow-up."""
+    stamp = now()
+    existing = con.execute("SELECT id,status FROM jobs WHERE url=? OR source_job_id=? LIMIT 1",
+                           (job.get("url"), job.get("id"))).fetchone()
+    if existing:
+        job_id = existing["id"]
+        con.execute("UPDATE jobs SET status='Applied', updated_at=? WHERE id=?", (stamp, job_id))
+    else:
+        cursor = con.execute("""INSERT INTO jobs(title,company,location,portal,url,status,notes,
+                                 listing_type,verified,source_job_id,posted_at,salary_text,created_at,updated_at)
+                                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                             (job.get("title"), job.get("company"), job.get("location"), job.get("source"),
+                              job.get("url"), "Applied", "Emailed the recruiter from the Outreach section.",
+                              "live_import", 1, job.get("id"), job.get("posted_at"), job.get("salary_text"),
+                              stamp, stamp))
+        job_id = cursor.lastrowid
+    due = _business_days_later(datetime.now(timezone.utc), follow_up_days).date().isoformat()
+    con.execute("""INSERT INTO follow_ups(job_id,follow_up_on,note,updated_at) VALUES(?,?,?,?)
+                   ON CONFLICT(job_id) DO UPDATE SET follow_up_on=excluded.follow_up_on,
+                   updated_at=excluded.updated_at""",
+                (job_id, due, "Application emailed — check for a reply, then nudge once.", stamp))
+    con.commit()
+    return int(job_id), due
+
+
+class RecruiterContactRequest(BaseModel):
+    name: str = Field(default="", max_length=120)
+    email: str = Field(default="", max_length=200)
+    role: str = Field(default="", max_length=120)
+    notes: str = Field(default="", max_length=600)
+
+
+@app.post("/api/jobs/{job_id}/recruiter")
+def save_recruiter(job_id: int, payload: RecruiterContactRequest):
+    """Remember who to write to for this posting."""
+    if not one("SELECT id FROM live_scraped_jobs WHERE id=?", (job_id,)) and \
+            not one("SELECT id FROM jobs WHERE id=?", (job_id,)):
+        raise HTTPException(404, "Job not found")
+    con = _outreach_connection()
+    try:
+        saved = outreach_engine.save_contact(con, job_id, payload.name, payload.email,
+                                             payload.role, payload.notes)
+    finally:
+        con.close()
+    return {"saved": saved}
+
+
+@app.get("/api/outreach/log")
+def outreach_log(limit: int = Query(50, ge=1, le=300)):
+    con = _outreach_connection()
+    try:
+        items = outreach_engine.log(con, limit=limit)
+        counts = outreach_engine.summary(con)
+        contacts = [dict(row) for row in con.execute(
+            "SELECT * FROM recruiter_contacts ORDER BY updated_at DESC LIMIT 100").fetchall()]
+    finally:
+        con.close()
+    return {
+        "items": items,
+        "counts": counts,
+        "contacts": contacts,
+        "settings": outreach_engine.settings(),
+        "note": ("Sending is always a deliberate act: the app never emails anyone in the background. Every "
+                 "message is logged with its recipient so a follow-up never goes to the wrong person."),
+    }
 
 
 @app.get("/api/insights/funnel")
