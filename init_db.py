@@ -6,12 +6,16 @@ All seeded pipeline records are explicitly marked as search leads, not as live v
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = BASE_DIR / "career_engine.db"
+# DATABASE_PATH lets a host mount a persistent disk (Render: /var/data) and keep the
+# sent log, replies and discovered addresses across deploys. Defaults to the repo file.
+DB_PATH = Path(os.getenv("DATABASE_PATH", "").strip() or (BASE_DIR / "career_engine.db"))
+DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 NOW = datetime.now(timezone.utc).isoformat()
 
 PROFILE = {

@@ -21,3 +21,17 @@ services:
         value: smtp.gmail.com
       - key: SMTP_PORT
         value: "587"
+      # Read-only reply detection (AI desk → Replies → Sync inbox). Reuses SMTP_USER/PASSWORD.
+      - key: IMAP_HOST
+        value: imap.gmail.com
+      - key: IMAP_LOOKBACK_DAYS
+        value: "21"
+      # AI desk assistant. Without a key it answers from the built-in deterministic engine.
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      # Background thread is best effort on a free instance; the GitHub Actions
+      # workflow "Daily outreach tick" is what makes the 20/day batch reliable.
+      - key: OUTREACH_SCHEDULER
+        value: "1"

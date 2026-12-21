@@ -382,6 +382,19 @@
         </div>
 
         <div class="desk-side">
+          <div class="send-panel glass">
+            <div class="panel-title"><div><span>DAILY SENDING</span><h3>20 a day, on autopilot</h3></div><small id="sendState">Loading…</small></div>
+            <div class="send-meter"><div class="send-meter-track"><span id="sendMeterFill"></span></div><small id="sendMeterText"></small></div>
+            <div class="meta send-meta" id="sendMetaLine"></div>
+            <ul class="send-blockers" id="sendBlockers"></ul>
+            <div class="desk-actions">
+              <button class="btn btn-primary btn-small" id="sendNow" type="button">Send the batch now</button>
+              <button class="btn btn-secondary btn-small" id="sendDry" type="button">Dry run</button>
+              <button class="btn btn-ghost btn-small" id="refreshSend" type="button">Refresh</button>
+            </div>
+            <p class="kind-help" id="sendTickNote"></p>
+          </div>
+
           <div class="leads-panel glass">
             <div class="panel-title"><div><span>LEADS</span><h3>Published recruiter addresses</h3></div><small id="leadCounts">Loading…</small></div>
             <p class="kind-help" id="leadPolicy"></p>

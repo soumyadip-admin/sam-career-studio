@@ -1341,6 +1341,7 @@ async function loadDesk() {
     $('#deskTotals').textContent = `${totals.sent_all_time || 0} sent · ${totals.replies || 0} replies · ${totals.leads_total || 0} leads`;
     setDeskChips(status.suggestions || []);
     restoreDeskChat();
+    loadSending();
     renderLeads(leads);
     renderReplies(replies);
   } catch (error) {
@@ -1400,6 +1401,48 @@ function newDeskChat() {
   $('#assistantLog').innerHTML = '';
   appendAssistant('bot', 'Fresh chat. Ask what went out, what came back, which addresses were found, or what to do next.');
   if (state.deskStatus) setDeskChips(state.deskStatus.suggestions || []);
+}
+
+async function loadSending() {
+  try {
+    const data = await api('/api/outreach/diagnostics');
+    state.sending = data;
+    const blocking = (data.blockers || []).filter(item => item.blocking);
+    $('#sendState').textContent = !blocking.length ? 'Ready to send'
+      : `${blocking.length} blocker${blocking.length > 1 ? 's' : ''}`;
+    const pct = data.cap ? Math.min(100, Math.round((data.sent_today / data.cap) * 100)) : 0;
+    $('#sendMeterFill').style.width = `${pct}%`;
+    $('#sendMeterText').textContent =
+      `${data.sent_today} of ${data.cap} sent today · ${data.remaining_today} left · ${data.queue_size} queued`;
+    $('#sendMetaLine').innerHTML = [
+      `<span>${data.configured ? 'SMTP ready' : 'SMTP missing'}</span>`,
+      `<span>${data.in_window ? 'inside window' : 'outside window'}</span>`,
+      `<span>${esc(data.window)}</span>`,
+      `<span>${data.auto_enabled ? 'automation on' : 'automation off'}</span>`,
+    ].join('');
+    $('#sendBlockers').innerHTML = (data.blockers || []).map(item => `
+      <li class="${item.blocking ? 'blocking' : 'soft'}"><b>${esc(item.message)}</b><span>${esc(item.fix)}</span></li>`).join('')
+      || `<li class="soft"><b>Nothing is blocking today’s batch.</b><span>The tick sends inside the window, capped at 20 a day.</span></li>`;
+    const tick = data.last_tick_at ? new Date(data.last_tick_at).toLocaleString() : 'not run yet from this deployment';
+    const lastRun = data.last_run;
+    $('#sendTickNote').textContent = lastRun
+      ? `Last batch ${lastRun.run_on ? lastRun.run_on : ''}: ${lastRun.sent} sent, ${lastRun.skipped} skipped, ${lastRun.failed} failed. Last tick: ${tick}.`
+      : `No batch has run yet. Last tick: ${tick}.`;
+  } catch (error) {
+    $('#sendState').textContent = 'Unavailable';
+    $('#sendTickNote').textContent = error.message;
+  }
+}
+async function sendBatch(dryRun) {
+  const button = dryRun ? $('#sendDry') : $('#sendNow');
+  const label = button.textContent;
+  button.disabled = true; button.textContent = dryRun ? 'Checking…' : 'Sending…';
+  try {
+    const result = await api(`/api/outreach/send-now?per_run=4&dry_run=${dryRun ? 'true' : 'false'}`, {method: 'POST'});
+    toast(result.message || 'Tick finished.');
+    await loadSending(); loadAutomation(); loadDesk();
+  } catch (error) { toast(error.message, 'error'); }
+  finally { button.disabled = false; button.textContent = label; }
 }
 function renderLeads(data) {
   const counts = data.counts || {};
@@ -1640,6 +1683,9 @@ function bindEvents() {
   $('#discoverLeadsPages')?.addEventListener('click', () => discoverLeads(true));
   $('#syncMailbox')?.addEventListener('click', syncMailbox);
   $('#deskNewChat')?.addEventListener('click', newDeskChat);
+  $('#sendNow')?.addEventListener('click', () => sendBatch(false));
+  $('#sendDry')?.addEventListener('click', () => sendBatch(true));
+  $('#refreshSend')?.addEventListener('click', loadSending);
   $('#testKey')?.addEventListener('click', testAssistantKey);
   $('#parseReply')?.addEventListener('click', parseInterviewReply);
   $('#createInterview')?.addEventListener('click', createInterview);

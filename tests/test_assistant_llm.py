@@ -116,6 +116,11 @@ class ModelCallTests(unittest.TestCase):
         queue = list(responses)
 
         def fake_request(method, url, **kwargs):
+            # model discovery is a separate concern; answer it quietly so the queued
+            # generateContent responses line up with self.calls
+            if url.rstrip("/").endswith("/v1beta/models") or "pageSize" in (kwargs.get("params") or {}):
+                return FakeResponse({"models": [{"name": "models/gemini-2.0-flash",
+                                                 "supportedGenerationMethods": ["generateContent"]}]})
             self.calls.append({"method": method, "url": url, "kwargs": kwargs})
             return queue.pop(0) if len(queue) > 1 else queue[0]
 
@@ -250,6 +255,7 @@ class StatusAndKeyTests(unittest.TestCase):
 
     def setUp(self):
         assistant._KEY_CHECK.update({"at": 0.0, "result": {}})
+        assistant._MODELS.update({"at": 0.0, "models": [], "resolved": {}, "error": "", "config_of": ""})
 
     def test_status_reports_provider_model_and_stats(self):
         with patch.dict(os.environ, {"GEMINI_API_KEY": "abc", "GEMINI_MODEL": "gemini-2.5-flash"}, clear=False):
@@ -275,7 +281,9 @@ class StatusAndKeyTests(unittest.TestCase):
 
         def fake_request(method, url, **kwargs):
             captured.append((method, url, kwargs))
-            return FakeResponse({"name": "models/gemini-2.0-flash"}, status_code=200)
+            return FakeResponse({"models": [{"name": "models/gemini-2.0-flash",
+                                             "supportedGenerationMethods": ["generateContent"]}]},
+                                status_code=200)
 
         with patch.dict(os.environ, {"GEMINI_API_KEY": "good"}, clear=False), \
                 patch.object(assistant, "_request", side_effect=fake_request):
@@ -283,6 +291,7 @@ class StatusAndKeyTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["provider"], "gemini")
         self.assertIn("generativelanguage.googleapis.com", captured[0][1])
+        self.assertIn("/v1beta/models", captured[0][1])
 
         with patch.dict(os.environ, {"GEMINI_API_KEY": "bad"}, clear=False), \
                 patch.object(assistant, "_request",
@@ -297,7 +306,9 @@ class StatusAndKeyTests(unittest.TestCase):
 
         def fake_request(method, url, **kwargs):
             calls.append(url)
-            return FakeResponse({}, status_code=200)
+            return FakeResponse({"models": [{"name": "models/gemini-2.0-flash",
+                                             "supportedGenerationMethods": ["generateContent"]}]},
+                                status_code=200)
 
         with patch.dict(os.environ, {"GEMINI_API_KEY": "good"}, clear=False), \
                 patch.object(assistant, "_request", side_effect=fake_request):
@@ -311,6 +322,81 @@ class StatusAndKeyTests(unittest.TestCase):
             result = assistant.check_key(force=True)
         self.assertFalse(result["ok"])
         self.assertIn("No key configured", result["error"])
+
+
+
+class ModelResolutionTests(unittest.TestCase):
+    """Gemini retires model ids; the desk must ask what the key can actually use."""
+
+    LISTING = {"models": [
+        {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent", "countTokens"]},
+        {"name": "models/gemini-2.5-pro", "supportedGenerationMethods": ["generateContent"]},
+        {"name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"]},
+    ]}
+
+    def setUp(self):
+        assistant._MODELS.update({"at": 0.0, "models": [], "resolved": {}, "error": ""})
+        assistant._KEY_CHECK.update({"at": 0.0, "result": {}})
+        assistant._CACHE.clear()
+        self.env = patch.dict(os.environ, {"GEMINI_API_KEY": "key", "GEMINI_MODEL": "gemini-2.0-flash"},
+                              clear=False)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def test_listing_keeps_only_models_that_can_generate(self):
+        with patch.object(assistant, "_request", side_effect=lambda *a, **k: FakeResponse(self.LISTING)):
+            listed = assistant.available_models("key", force=True)
+        self.assertEqual(listed["models"], ["gemini-2.5-flash", "gemini-2.5-pro"])
+
+    def test_retired_configured_model_is_replaced_by_a_live_one(self):
+        with patch.object(assistant, "_request", side_effect=lambda *a, **k: FakeResponse(self.LISTING)):
+            resolved = assistant.resolve_model("gemini", "key", force=True)
+        self.assertEqual(resolved, "gemini-2.5-flash")
+
+    def test_configured_model_is_kept_when_it_is_still_offered(self):
+        listing = {"models": [{"name": "models/gemini-2.0-flash",
+                               "supportedGenerationMethods": ["generateContent"]}]}
+        with patch.object(assistant, "_request", side_effect=lambda *a, **k: FakeResponse(listing)):
+            resolved = assistant.resolve_model("gemini", "key", force=True)
+        self.assertEqual(resolved, "gemini-2.0-flash")
+
+    def test_a_404_on_the_model_retries_with_the_resolved_id(self):
+        calls = []
+        retired = FakeResponse({"error": {"message": "models/gemini-2.0-flash is not found for API version v1beta"}},
+                               status_code=404)
+        live = FakeResponse(gemini_payload("Two emails [E1].\nNEXT: a | b | c"))
+        listing = FakeResponse(self.LISTING)
+
+        def fake_request(method, url, **kwargs):
+            calls.append(url)
+            if url.endswith("/v1beta/models") or "pageSize" in str(kwargs.get("params")):
+                return listing
+            return retired if "gemini-2.0-flash" in url else live
+
+        con = sqlite3.connect(DB_PATH)
+        con.row_factory = sqlite3.Row
+        self.addCleanup(con.close)
+        with patch.object(assistant, "_request", side_effect=fake_request):
+            result = assistant.answer(con, "What has been sent?")
+        self.assertTrue(result["used_llm"], result.get("note"))
+        self.assertTrue(any("gemini-2.5-flash" in url for url in calls),
+                        f"expected a retry on the live model, got {calls}")
+
+    def test_check_key_names_the_model_it_will_use(self):
+        with patch.object(assistant, "_request", side_effect=lambda *a, **k: FakeResponse(self.LISTING)):
+            result = assistant.check_key(force=True)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["model"], "gemini-2.5-flash")
+        self.assertIn("gemini-2.5-flash", result["models"])
+        self.assertIn("not offered", result.get("note", ""))
+
+    def test_status_reports_the_resolved_model(self):
+        con = sqlite3.connect(DB_PATH)
+        con.row_factory = sqlite3.Row
+        self.addCleanup(con.close)
+        with patch.object(assistant, "_request", side_effect=lambda *a, **k: FakeResponse(self.LISTING)):
+            assistant.resolve_model("gemini", "key", force=True)
+        self.assertEqual(assistant.status(con)["model"], "gemini-2.5-flash")
 
 
 class AssistantApiV2Tests(unittest.TestCase):
@@ -345,8 +431,10 @@ class AssistantApiV2Tests(unittest.TestCase):
         self.assertEqual(len(payload["followups"]), 3)
 
     def test_check_endpoint_reports_the_live_key_state(self):
+        listing = FakeResponse({"models": [{"name": "models/gemini-2.5-flash",
+                                            "supportedGenerationMethods": ["generateContent"]}]})
         with patch.dict(os.environ, {"GEMINI_API_KEY": "abc"}, clear=False), \
-                patch.object(assistant, "_request", side_effect=lambda *a, **k: FakeResponse({}, status_code=200)):
+                patch.object(assistant, "_request", side_effect=lambda *a, **k: listing):
             payload = self.client.post("/api/assistant/check").json()
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["provider"], "gemini")
