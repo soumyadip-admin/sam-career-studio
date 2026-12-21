@@ -1757,9 +1757,15 @@ def replies_draft(reply_id: int):
     return draft
 
 
+class AssistantTurn(BaseModel):
+    role: str = Field(default="user", max_length=20)
+    text: str = Field(default="", max_length=4000)
+
+
 class AssistantRequest(BaseModel):
     question: str = Field(default="", max_length=2000)
     use_llm: bool = True
+    history: list[AssistantTurn] = Field(default_factory=list)
 
 
 @app.post("/api/assistant")
@@ -1767,7 +1773,8 @@ def assistant_ask(payload: AssistantRequest):
     """Answer a question from your own records — never from thin air."""
     con = _desk_connection()
     try:
-        result = assistant_engine.answer(con, payload.question, use_llm=payload.use_llm)
+        result = assistant_engine.answer(con, payload.question, use_llm=payload.use_llm,
+                                         history=[turn.model_dump() for turn in payload.history])
     finally:
         con.close()
     return result
@@ -1780,6 +1787,12 @@ def assistant_status():
         return assistant_engine.status(con)
     finally:
         con.close()
+
+
+@app.post("/api/assistant/check")
+def assistant_check(force: bool = True):
+    """Live key check for the “Test key” button: one tiny call to the provider."""
+    return assistant_engine.check_key(force=force)
 
 
 @app.get("/api/desk")

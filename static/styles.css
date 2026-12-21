@@ -312,3 +312,25 @@ footer{min-height:120px;border-top:1px solid var(--line);padding:35px clamp(20px
 .cat-pill.ack{color:#9dc8ee;border-color:rgba(120,190,255,.35)}
 .cat-pill.question{color:var(--orange2);border-color:rgba(255,170,85,.4)}
 @media(max-width:1000px){.desk-grid{grid-template-columns:1fr}}
+
+/* AI desk v2 — model-backed chat */
+.desk-badge{display:grid;gap:4px;justify-items:start}
+.desk-badge .btn{margin-top:4px}
+.desk-head-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.assistant-msg b{display:flex;align-items:center;gap:6px}
+.assistant-msg .msg-engine{font:6.2px var(--mono);letter-spacing:.06em;text-transform:none;color:#7f838a;
+  border:1px solid var(--line);border-radius:20px;padding:1px 6px;font-weight:400}
+.assistant-msg .msg-body{white-space:normal}
+.assistant-msg .msg-body strong{color:#f0ece6;font-weight:600}
+.assistant-msg .msg-body code{font:7.6px var(--mono);background:rgba(255,255,255,.06);border-radius:4px;padding:1px 4px}
+.assistant-msg .cite-inline{font:6.4px var(--mono);color:var(--orange);border:1px solid rgba(255,138,61,.35);
+  border-radius:5px;padding:0 3px;margin:0 1px;background:rgba(255,138,61,.08);white-space:nowrap}
+.assistant-msg .dash-bullet{color:var(--orange2);margin-right:2px}
+.assistant-msg .msg-note{display:block;margin-top:6px;color:#8d9198;font-size:6.8px;line-height:1.5;font-style:italic}
+.assistant-msg .msg-actions{margin-top:6px;display:flex;gap:6px}
+.assistant-msg .msg-copy{border:1px solid var(--line);background:transparent;color:#8b8f95;border-radius:6px;
+  font-size:6.6px;padding:3px 7px;cursor:pointer}
+.assistant-msg .msg-copy:hover{border-color:var(--line-hot);color:var(--text)}
+.assistant-msg.user .msg-body{color:#f4e7dc}
+.assistant-cites span{cursor:default}
+.desk-stats{opacity:.8;min-height:10px}

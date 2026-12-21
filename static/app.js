@@ -1249,24 +1249,98 @@ async function interviewReply(interviewId, jobId) {
 }
 
 /* ---------------- AI desk: assistant, leads, replies ---------------- */
+const DESK_STORAGE = 'samDeskChat';
+
+function deskHistoryArray() {
+  try { return JSON.parse(localStorage.getItem(DESK_STORAGE) || '[]'); } catch (error) { return []; }
+}
+function saveDeskHistory(list) {
+  try { localStorage.setItem(DESK_STORAGE, JSON.stringify(list.slice(-24))); } catch (error) { /* private mode */ }
+}
+function pushDeskTurn(role, text) {
+  const list = deskHistoryArray();
+  list.push({role, text: String(text || '').slice(0, 4000)});
+  saveDeskHistory(list);
+}
+function formatAnswer(text) {
+  return esc(String(text || ''))
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\[([ERLJI])(\d+)\]/g, '<span class="cite-inline">[$1$2]</span>')
+    .replace(/^[·•\-]\s?/gm, '<span class="dash-bullet">·</span> ')
+    .replace(/\n{2,}/g, '<br><br>')
+    .replace(/\n/g, '<br>');
+}
+function deskMeta(result) {
+  if (result.used_llm) {
+    const seconds = result.latency_ms ? `${(result.latency_ms / 1000).toFixed(1)}s` : 'live';
+    return `${result.model || result.engine} · ${seconds}${result.cached ? ' · cached' : ''}`;
+  }
+  return 'built-in engine';
+}
+function appendAssistant(who, text, options = {}) {
+  const log = $('#assistantLog');
+  const item = document.createElement('div');
+  item.className = `assistant-msg ${who}`;
+  const cites = (options.citations || []).length
+    ? `<div class="assistant-cites">${options.citations.slice(0, 6).map(cite =>
+        `<span title="${esc(String(cite.label || ''))}">${esc(cite.type)} #${esc(String(cite.id))}${cite.label ? ' · ' + esc(String(cite.label).slice(0, 30)) : ''}</span>`).join('')}</div>`
+    : '';
+  const note = options.note ? `<small class="msg-note">${esc(options.note)}</small>` : '';
+  if (who === 'user') {
+    item.innerHTML = `<b>You</b><div class="msg-body">${formatAnswer(text)}</div>`;
+  } else {
+    item.innerHTML = `<b>AI desk${options.meta ? ` <span class="msg-engine">${esc(options.meta)}</span>` : ''}</b>
+      <div class="msg-body">${formatAnswer(text)}</div>${cites}${note}
+      <div class="msg-actions"><button type="button" class="msg-copy">Copy</button></div>`;
+    item.querySelector('.msg-copy')?.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(text); toast('Answer copied.'); }
+      catch (error) { toast('Copy blocked by the browser.', 'error'); }
+    });
+  }
+  log.appendChild(item);
+  log.scrollTop = log.scrollHeight;
+  return item;
+}
+function setDeskChips(list, prefix = '') {
+  const chips = (list || []).slice(0, 6);
+  $('#assistantChips').innerHTML = chips.map(question =>
+    `<button type="button" data-q="${esc(question)}">${esc(question)}</button>`).join('');
+  $$('#assistantChips button').forEach(button => button.addEventListener('click', () => {
+    $('#assistantAsk').value = button.dataset.q; askAssistant();
+  }));
+}
+function restoreDeskChat() {
+  if (state.deskRestored) return;
+  state.deskRestored = true;
+  const saved = deskHistoryArray();
+  if (!saved.length) return;
+  $('#assistantLog').innerHTML = '';
+  saved.slice(-12).forEach(turn => appendAssistant(turn.role === 'user' ? 'user' : 'bot', turn.text,
+    turn.role === 'user' ? {} : {meta: 'earlier'}));
+}
 async function loadDesk() {
   try {
     const [status, leads, replies] = await Promise.all([
       api('/api/assistant'), api('/api/leads'), api('/api/replies'),
     ]);
     state.deskStatus = status;
-    $('#deskEngine').textContent = status.llm_ready ? `${status.engine} · ${status.model}` : 'Built-in engine';
-    $('#deskEngineNote').textContent = status.llm_ready
-      ? 'Model answers, grounded in your records'
-      : 'No API key set — deterministic answers';
-    if (status.llm_ready) $('#assistantNote').textContent = `Answers come from ${status.model}, using only your rows.`;
+    const ready = status.llm_ready;
+    $('#deskEngine').textContent = ready ? `${status.provider} · ${status.model}` : 'Built-in engine';
+    $('#deskEngineNote').textContent = ready
+      ? `Grounded answers, ${status.mode === 'builtin' ? 'model paused by ASSISTANT_MODE' : 'records only'}`
+      : 'No key set — deterministic answers';
+    $('#assistantNote').textContent = ready
+      ? `Answers come from ${status.model}, using only your rows. Ask anything — including follow-ups.`
+      : 'Built-in engine: deterministic answers from your records. Add GEMINI_API_KEY in the host environment for free-form answers.';
+    const stats = status.stats || {};
+    $('#deskStats').textContent = ready
+      ? `${stats.calls || 0} model call(s) this session · ${stats.fallbacks || 0} fallback(s)${stats.last_error ? ` · last error: ${stats.last_error}` : ''}`
+      : '';
     const totals = status.totals || {};
     $('#deskTotals').textContent = `${totals.sent_all_time || 0} sent · ${totals.replies || 0} replies · ${totals.leads_total || 0} leads`;
-    $('#assistantChips').innerHTML = (status.suggestions || []).map(q =>
-      `<button type="button" data-q="${esc(q)}">${esc(q)}</button>`).join('');
-    $$('#assistantChips button').forEach(button => button.addEventListener('click', () => {
-      $('#assistantAsk').value = button.dataset.q; askAssistant();
-    }));
+    setDeskChips(status.suggestions || []);
+    restoreDeskChat();
     renderLeads(leads);
     renderReplies(replies);
   } catch (error) {
@@ -1274,40 +1348,58 @@ async function loadDesk() {
     $('#assistantNote').textContent = error.message;
   }
 }
-function appendAssistant(who, text, citations = []) {
-  const log = $('#assistantLog');
-  const wrapper = document.createElement('div');
-  wrapper.className = `assistant-msg ${who}`;
-  const cited = citations.length
-    ? `<div class="assistant-cites">${citations.slice(0, 6).map(c => `<span>${esc(c.type)} #${esc(String(c.id))}${c.label ? ' · ' + esc(String(c.label).slice(0, 34)) : ''}</span>`).join('')}</div>`
-    : '';
-  wrapper.innerHTML = `<b>${who === 'user' ? 'You' : 'AI desk'}</b><p>${esc(text)}</p>${cited}`;
-  log.appendChild(wrapper);
-  log.scrollTop = log.scrollHeight;
-}
-async function askAssistant() {
-  const input = $('#assistantAsk');
-  const question = input.value.trim();
-  if (!question) return;
-  appendAssistant('user', question);
-  input.value = '';
+async function askQuestion(question) {
+  const text = String(question || '').trim();
+  if (!text) return;
+  const history = deskHistoryArray().slice(-8);
+  appendAssistant('user', text);
+  pushDeskTurn('user', text);
+  $('#assistantAsk').value = '';
   const button = $('#assistantSend');
   button.disabled = true; button.textContent = '…';
-  const thinking = document.createElement('div');
-  thinking.className = 'assistant-msg bot';
-  thinking.innerHTML = '<b>AI desk</b><p>Reading your records…</p>';
-  $('#assistantLog').appendChild(thinking);
+  const thinking = appendAssistant('bot', 'Reading your records…', {meta: 'thinking'});
   try {
-    const result = await api('/api/assistant', {method: 'POST', body: JSON.stringify({question, use_llm: true})});
+    const result = await api('/api/assistant', {method: 'POST',
+      body: JSON.stringify({question: text, use_llm: true, history})});
     thinking.remove();
-    appendAssistant('bot', result.answer, result.citations || []);
+    appendAssistant('bot', result.answer, {citations: result.citations, meta: deskMeta(result),
+      note: result.note && result.note.startsWith('Model call failed') ? result.note : ''});
+    pushDeskTurn('bot', result.answer);
+    if ((result.followups || []).length) setDeskChips(result.followups);
     if (result.note) $('#assistantNote').textContent = result.note;
+    if (result.used_llm) loadDeskStatusSoon();
   } catch (error) {
     thinking.remove();
     appendAssistant('bot', `I could not answer that: ${error.message}`);
   } finally {
     button.disabled = false; button.textContent = 'Ask';
+    const log = $('#assistantLog');
+    log.scrollTop = log.scrollHeight;
   }
+}
+function askAssistant() { askQuestion($('#assistantAsk').value); }
+let deskStatusTimer = null;
+function loadDeskStatusSoon() {
+  clearTimeout(deskStatusTimer);
+  deskStatusTimer = setTimeout(() => loadDesk(), 800);
+}
+async function testAssistantKey() {
+  const button = $('#testKey');
+  const label = button.textContent;
+  button.disabled = true; button.textContent = 'Testing…';
+  try {
+    const result = await api('/api/assistant/check', {method: 'POST'});
+    if (result.ok) toast(`Key works — ${result.provider} · ${result.model} · ${result.latency_ms} ms.`);
+    else toast(`Key check failed: ${result.error}`, 'error');
+    loadDesk();
+  } catch (error) { toast(error.message, 'error'); }
+  finally { button.disabled = false; button.textContent = label; }
+}
+function newDeskChat() {
+  saveDeskHistory([]);
+  $('#assistantLog').innerHTML = '';
+  appendAssistant('bot', 'Fresh chat. Ask what went out, what came back, which addresses were found, or what to do next.');
+  if (state.deskStatus) setDeskChips(state.deskStatus.suggestions || []);
 }
 function renderLeads(data) {
   const counts = data.counts || {};
@@ -1322,11 +1414,18 @@ function renderLeads(data) {
       <div class="actions">
         ${lead.status !== 'approved' ? `<button class="btn btn-primary btn-small lead-approve" data-id="${lead.id}">Approve</button>` : ''}
         ${lead.status !== 'rejected' ? `<button class="btn btn-ghost btn-small lead-reject" data-id="${lead.id}">Reject</button>` : ''}
+        <button class="btn btn-ghost btn-small lead-ask" data-id="${lead.id}">Ask about this</button>
         ${lead.source_url ? `<a class="btn btn-ghost btn-small" href="${safeUrl(lead.source_url)}" target="_blank" rel="noopener">Source ↗</a>` : ''}
       </div>
     </article>`).join('') : '<p class="insight-empty">No leads yet — press “Find addresses”. It reads only addresses a posting publishes.</p>';
   $$('.lead-approve').forEach(button => button.addEventListener('click', () => decideLead(Number(button.dataset.id), true)));
   $$('.lead-reject').forEach(button => button.addEventListener('click', () => decideLead(Number(button.dataset.id), false)));
+  $$('.lead-ask').forEach(button => button.addEventListener('click', () => {
+    const lead = (state.leads || []).find(item => item.id === Number(button.dataset.id));
+    if (!lead) return;
+    askQuestion(`Why is ${lead.email} on my desk, and should I use it for ${lead.job_company || lead.company || 'this posting'}?`);
+  }));
+  state.leads = items;
 }
 async function decideLead(id, approved) {
   try {
@@ -1363,11 +1462,17 @@ function renderReplies(data) {
       <div class="snippet">${esc(reply.snippet || '')}</div>
       <div class="actions">
         <button class="btn btn-primary btn-small reply-draft" data-id="${reply.id}">Draft the reply</button>
+        <button class="btn btn-ghost btn-small reply-ask" data-id="${reply.id}">Ask about this</button>
         ${reply.category === 'interview' ? `<button class="btn btn-secondary btn-small reply-interview" data-id="${reply.id}">Book a slot</button>` : ''}
         <button class="btn btn-ghost btn-small reply-handled" data-id="${reply.id}">${reply.handled ? 'Mark unhandled' : 'Mark handled'}</button>
       </div>
     </article>`).join('') : '<p class="insight-empty">No replies yet. “Sync inbox” reads your mailbox read-only — nothing is marked read or deleted.</p>';
   $$('.reply-draft').forEach(button => button.addEventListener('click', () => draftReply(Number(button.dataset.id))));
+  $$('.reply-ask').forEach(button => button.addEventListener('click', () => {
+    const reply = (state.replies || []).find(item => item.id === Number(button.dataset.id));
+    if (!reply) return;
+    askQuestion(`What did ${reply.from_name || reply.from_email} ask me, and how should I answer?`);
+  }));
   $$('.reply-interview').forEach(button => button.addEventListener('click', () => {
     const reply = (state.replies || []).find(item => item.id === Number(button.dataset.id));
     if (!reply) return;
@@ -1402,6 +1507,7 @@ async function syncMailbox() {
   } catch (error) { toast(error.message, 'error'); }
   finally { button.disabled = false; button.textContent = label; }
 }
+
 async function runATS() {
   const job_description = $('#atsText').value.trim(), job_title = $('#atsTitle').value.trim() || 'Target role';
   if (job_description.length < 30) return toast('Paste at least 30 characters from a real job description.', 'error');
@@ -1533,6 +1639,8 @@ function bindEvents() {
   $('#discoverLeads')?.addEventListener('click', () => discoverLeads(false));
   $('#discoverLeadsPages')?.addEventListener('click', () => discoverLeads(true));
   $('#syncMailbox')?.addEventListener('click', syncMailbox);
+  $('#deskNewChat')?.addEventListener('click', newDeskChat);
+  $('#testKey')?.addEventListener('click', testAssistantKey);
   $('#parseReply')?.addEventListener('click', parseInterviewReply);
   $('#createInterview')?.addEventListener('click', createInterview);
   $('#sendEmail')?.addEventListener('click', () => sendOutreach(false));
