@@ -9,7 +9,7 @@ import os
 import re
 import sqlite3
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -24,12 +24,19 @@ from scanner import SCAN_LOCK, run_full_scan
 from resume_engine import analyze_job, build_docx, build_pdf, safe_filename, template_style
 from resume_factory import (
     DEFAULT_TEMPLATE,
+    TEMPLATE_KEYS,
     FactoryError,
     brief_analysis,
     build_bundle,
     build_job_files,
     describe_result,
+    job_jd_text,
+    knockout_check,
+    knockout_summary,
 )
+from resume_design import LAYOUTS, choose_layout
+import resume_stack as stack_store
+import resume_insights as insights
 
 BASE_DIR = Path(__file__).resolve().parent
 BUILD_ID = "2026.12.21-resume-factory.1"
@@ -224,10 +231,14 @@ class ResumeDownloadRequest(ATSRequest):
     file_format: str = Field(default="docx", pattern="^(docx|pdf)$")
 
 
+TEMPLATE_PATTERN = "^(" + "|".join(TEMPLATE_KEYS) + ")$"
+
+
 class FactoryDownloadRequest(BaseModel):
     job_id: int = Field(ge=1)
     file_format: str = Field(default="pdf", pattern="^(docx|pdf)$")
-    template: str = Field(default=DEFAULT_TEMPLATE, pattern="^(classic|professional)$")
+    template: str = Field(default=DEFAULT_TEMPLATE, pattern=TEMPLATE_PATTERN)
+    document: str = Field(default="resume", pattern="^(resume|cover_letter)$")
 
 
 class FactoryBundleRequest(BaseModel):
@@ -236,7 +247,9 @@ class FactoryBundleRequest(BaseModel):
     role: str = Field(default="", max_length=120)
     limit: int = Field(default=12, ge=1, le=40)
     file_format: str = Field(default="both", pattern="^(docx|pdf|both)$")
-    template: str = Field(default=DEFAULT_TEMPLATE, pattern="^(classic|professional)$")
+    template: str = Field(default=DEFAULT_TEMPLATE, pattern=TEMPLATE_PATTERN)
+    cover_letters: bool = True
+    record_artifacts: bool = True
 
 
 class JarvisRequest(BaseModel):
@@ -796,16 +809,23 @@ def resume_factory_jobs(location_group: str = "preferred", role: str = "", limit
                           "posted_at": job.get("posted_at"), "match_score": job.get("match_score"),
                           "tailorable": False, "reason": str(error)})
             continue
+        jd_text, _thin = job_jd_text(job)
+        gates = knockout_check(job, analyze_job(job.get("title") or "Data Analyst", job.get("company") or "", jd_text))
+        auto_layout = choose_layout(job.get("title") or "Data Analyst", jd_text, "auto")
         items.append({
             "id": job["id"], "title": job.get("title"), "company": job.get("company"),
             "location": job.get("location"), "source": job.get("source"), "url": job.get("url"),
             "posted_at": job.get("posted_at"), "match_score": job.get("match_score"),
             "tailorable": True, **analysis,
+            "knockout": gates, "knockout_summary": knockout_summary(gates),
+            "auto_layout": auto_layout,
         })
     return {
         "items": items,
         "count": len(items),
-        "templates": [{"key": key, "label": template_style(key)["label"]} for key in ("classic", "professional")],
+        "templates": [{"key": "auto", "label": "Auto - match each job"}] + [
+            {"key": key, "label": template_style(key)["label"] if key in ("classic", "professional")
+             else LAYOUTS[key]["label"]} for key in TEMPLATE_KEYS if key != "auto"],
         "profile_note": ("Every resume uses the verified profile only: supplied PDF resumes plus the public portfolio "
                          "case studies. Missing skills are reported, never written into a file."),
         "disclaimer": "Readiness percentages are deterministic profile-vs-JD diagnostics, not employer ATS scores.",
@@ -814,7 +834,7 @@ def resume_factory_jobs(location_group: str = "preferred", role: str = "", limit
 
 
 @app.get("/api/resume/factory/job/{job_id}")
-def resume_factory_preview(job_id: int, template: str = Query(DEFAULT_TEMPLATE, pattern="^(classic|professional)$")):
+def resume_factory_preview(job_id: int, template: str = Query(DEFAULT_TEMPLATE, pattern=TEMPLATE_PATTERN)):
     """Full analysis + ATS audit for one live job, without downloading anything."""
     job = factory_job(job_id)
     try:
@@ -826,16 +846,42 @@ def resume_factory_preview(job_id: int, template: str = Query(DEFAULT_TEMPLATE, 
 
 @app.post("/api/resume/factory/download")
 def resume_factory_download(payload: FactoryDownloadRequest):
-    """One-click ATS resume for a single live radar job."""
+    """One-click ATS resume or cover letter for a single live radar job."""
     job = factory_job(payload.job_id)
+    wants_cover_letter = payload.document == "cover_letter"
     try:
-        result = build_job_files(job, formats=(payload.file_format,), template=payload.template)
+        result = build_job_files(job, formats=("pdf",) if wants_cover_letter else (payload.file_format,),
+                                 template=payload.template, cover_letter=wants_cover_letter)
     except FactoryError as error:
         raise HTTPException(422, str(error)) from error
+
+    if wants_cover_letter:
+        available = result.get("cover_letter") or {}
+        meta = available.get("pdf") or available.get("txt")
+        if not meta:
+            raise HTTPException(422, "No cover letter was generated for this record.")
+        con = connect()
+        try:
+            stack_store.ensure_schema(con)
+            stack_store.record(con, result, "pdf" if "pdf" in available else "txt", kind="cover_letter")
+        finally:
+            con.close()
+        return StreamingResponse(
+            io.BytesIO(meta["content"]), media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{meta["filename"]}"',
+                     "Cache-Control": "no-store"},
+        )
+
     meta = result["files"][payload.file_format]
     failed = [check["check"] for check in meta["ats_checks"] if not check["passed"]]
     media_type = ("application/pdf" if payload.file_format == "pdf"
                   else "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    con = connect()
+    try:
+        stack_store.ensure_schema(con)
+        stack_store.record(con, result, payload.file_format, kind="resume")
+    finally:
+        con.close()
     return StreamingResponse(
         io.BytesIO(meta["content"]), media_type=media_type,
         headers={
@@ -843,6 +889,8 @@ def resume_factory_download(payload: FactoryDownloadRequest):
             "Cache-Control": "no-store",
             "X-ATS-Checks-Failed": str(len(failed)),
             "X-Readiness-Score": str(result["analysis"]["score"]),
+            "X-ATS-Layout": str(result["template"]),
+            "X-Knockout-Status": str((result.get("knockout_summary") or {}).get("status", "")),
         },
     )
 
@@ -862,13 +910,185 @@ def resume_factory_bundle(payload: FactoryBundleRequest):
         raise HTTPException(404, "No live jobs matched that selection. Refresh the radar and try again.")
     formats = ("pdf", "docx") if payload.file_format == "both" else (payload.file_format,)
     try:
-        content, filename, _records = build_bundle(jobs, formats=formats, template=payload.template)
+        content, filename, _records = build_bundle(jobs, formats=formats, template=payload.template,
+                                                   with_cover_letters=payload.cover_letters)
     except FactoryError as error:
         raise HTTPException(422, str(error)) from error
     return StreamingResponse(
         io.BytesIO(content), media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
     )
+
+
+# ---------------------------------------------------------------------------
+# Resume Stack, follow-ups and follow-through intelligence
+# ---------------------------------------------------------------------------
+def _stack_connection() -> sqlite3.Connection:
+    con = connect()
+    stack_store.ensure_schema(con)
+    return con
+
+
+@app.get("/api/resume/stack")
+def resume_stack(limit: int = Query(60, ge=1, le=300)):
+    """Every generated resume and cover letter, with the job and layout it was built for."""
+    con = _stack_connection()
+    try:
+        items = stack_store.listing(con, limit=limit)
+    finally:
+        con.close()
+    return {
+        "items": items,
+        "count": len(items),
+        "note": ("Each file is fingerprinted (SHA-256) so you can prove what you sent, and attached to a "
+                 "pipeline card so you never apply twice with different resumes by accident."),
+    }
+
+
+class StackAttachRequest(BaseModel):
+    artifact_id: int = Field(ge=1)
+    pipeline_job_id: int = Field(ge=1)
+
+
+@app.post("/api/resume/stack/attach")
+def resume_stack_attach(payload: StackAttachRequest):
+    con = _stack_connection()
+    try:
+        row = stack_store.attach(con, payload.artifact_id, payload.pipeline_job_id)
+    except ValueError as error:
+        raise HTTPException(404, str(error)) from error
+    finally:
+        con.close()
+    return {"attached": row}
+
+
+FOLLOW_UP_STATUSES = ("Applied", "Assessment", "Interview", "HR Round")
+
+
+def _business_days_later(start: datetime, days: int = 7) -> datetime:
+    cursor = start
+    added = 0
+    while added < days:
+        cursor += timedelta(days=1)
+        if cursor.weekday() < 5:
+            added += 1
+    return cursor
+
+
+@app.get("/api/follow-ups")
+def follow_ups():
+    """Which applications deserve a nudge now, and which have gone quiet."""
+    con = connect()
+    try:
+        con.row_factory = sqlite3.Row
+        tracked = {row["job_id"]: dict(row) for row in con.execute("SELECT * FROM follow_ups").fetchall()}
+        jobs_rows = [dict(row) for row in con.execute(
+            "SELECT * FROM jobs ORDER BY updated_at DESC").fetchall()]
+    finally:
+        con.close()
+
+    now = datetime.now(timezone.utc)
+    items = []
+    for job in jobs_rows:
+        status = job.get("status") or "Interested"
+        if status not in FOLLOW_UP_STATUSES:
+            continue
+        stored = tracked.get(job["id"], {})
+        base = job.get("updated_at") or job.get("created_at")
+        try:
+            base_dt = datetime.fromisoformat(str(base).replace("Z", "+00:00"))
+        except ValueError:
+            base_dt = now
+        due_text = stored.get("follow_up_on") or _business_days_later(base_dt).date().isoformat()
+        try:
+            due = datetime.fromisoformat(due_text)
+        except ValueError:
+            due = now
+        days = (due.date() - now.date()).days
+        state = "overdue" if days < 0 else "due" if days == 0 else "soon" if days <= 2 else "later"
+        items.append({
+            "job_id": job["id"], "title": job.get("title"), "company": job.get("company"),
+            "status": status, "portal": job.get("portal"), "url": job.get("url"),
+            "applied_on": base, "follow_up_on": due_text, "days_until": days, "state": state,
+            "note": stored.get("note") or "",
+            "advice": ("Send one short, specific note to a named person, then log it."
+                       if state in {"overdue", "due"} else "No action yet."),
+        })
+    order = {"overdue": 0, "due": 1, "soon": 2, "later": 3}
+    items.sort(key=lambda item: (order[item["state"]], item["follow_up_on"]))
+    return {
+        "items": items,
+        "overdue": len([item for item in items if item["state"] == "overdue"]),
+        "due_today": len([item for item in items if item["state"] == "due"]),
+        "rule": "One follow-up at 7-10 business days; after two unanswered nudges, close the card.",
+    }
+
+
+class FollowUpRequest(BaseModel):
+    days: int = Field(default=7, ge=1, le=60)
+    follow_up_on: str | None = Field(default=None, max_length=20)
+    note: str = Field(default="", max_length=600)
+
+
+@app.post("/api/jobs/{job_id}/follow-up")
+def set_follow_up(job_id: int, payload: FollowUpRequest):
+    if not one("SELECT id FROM jobs WHERE id=?", (job_id,)):
+        raise HTTPException(404, "Pipeline job not found")
+    target = payload.follow_up_on or _business_days_later(datetime.now(timezone.utc), payload.days).date().isoformat()
+    con = connect()
+    try:
+        con.execute("""INSERT INTO follow_ups(job_id,follow_up_on,note,updated_at) VALUES(?,?,?,?)
+                       ON CONFLICT(job_id) DO UPDATE SET follow_up_on=excluded.follow_up_on,
+                       note=excluded.note, updated_at=excluded.updated_at""",
+                    (job_id, target, payload.note, now()))
+        con.commit()
+    finally:
+        con.close()
+    return {"job_id": job_id, "follow_up_on": target, "note": payload.note}
+
+
+@app.get("/api/insights/funnel")
+def insight_funnel():
+    con = connect()
+    try:
+        return insights.funnel(con)
+    finally:
+        con.close()
+
+
+@app.get("/api/insights/gaps")
+def insight_gaps(days: int = Query(14, ge=1, le=90), minimum: int = Query(2, ge=1, le=10)):
+    con = connect()
+    try:
+        return insights.gap_aggregate(con, days=days, minimum=minimum)[0]
+    finally:
+        con.close()
+
+
+@app.get("/api/insights/reposts")
+def insight_reposts(days: int = Query(30, ge=1, le=120)):
+    con = connect()
+    try:
+        items = insights.repost_scan(con, days=days)
+    finally:
+        con.close()
+    return {"items": items, "count": len(items)}
+
+
+@app.get("/api/resume/factory/job/{job_id}/interview-prep")
+def factory_interview_prep(job_id: int):
+    job = factory_job(job_id)
+    jd_text, _thin = job_jd_text(job)
+    analysis = analyze_job(job.get("title") or "Data Analyst", job.get("company") or "", jd_text)
+    return insights.interview_prep(job, analysis)
+
+
+@app.get("/api/resume/factory/job/{job_id}/referral-note")
+def factory_referral_note(job_id: int):
+    job = factory_job(job_id)
+    jd_text, _thin = job_jd_text(job)
+    analysis = analyze_job(job.get("title") or "Data Analyst", job.get("company") or "", jd_text)
+    return insights.referral_note(job, analysis)
 
 
 @app.get("/api/export/jobs.csv")

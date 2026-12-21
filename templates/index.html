@@ -151,6 +151,7 @@
       </div>
 
       <div class="tracked-heading"><div><span>YOUR CRM</span><h3>Tracked applications</h3></div><small>Drag saved cards between stages. The board no longer contains permanent demo jobs.</small></div>
+      <div class="follow-up-queue" id="followUpQueue"></div>
       <div class="kanban" id="kanban" aria-label="Application pipeline board"></div>
       <p class="drag-note">Use “Track job” on a live card to add it to Interested. Application stages never change automatically without your action.</p>
     </section>
@@ -210,7 +211,7 @@
         <div class="resume-source-badge"><span>INPUT</span><b>Live radar records</b><small>Verified profile · portfolio projects · no invented skills</small></div>
       </div>
       <div class="factory-controls glass">
-        <label>Resume template<select id="factoryTemplate"><option value="classic">Classic ATS · Arial</option><option value="professional">Professional ATS · Calibri</option></select></label>
+        <label>Resume template<select id="factoryTemplate"><option value="auto" selected>Auto · match each job</option><option value="shareable">Shareable · Harvard style</option><option value="modern">Modern · left aligned</option><option value="technical">Technical compact</option><option value="operations">Operations · achievements</option><option value="classic">Classic ATS · Arial</option><option value="professional">Professional ATS · Calibri</option></select></label>
         <label>Location focus<select id="factoryLocation"><option value="preferred">All preferred locations</option><option value="kolkata">Kolkata</option><option value="bengaluru">Bengaluru</option><option value="hyderabad">Hyderabad</option><option value="remote">Remote</option><option value="other-india">Other India</option></select></label>
         <label>Jobs to cover<select id="factoryLimit"><option value="6">6 jobs</option><option value="12" selected>12 jobs</option><option value="20">20 jobs</option><option value="40">40 jobs</option></select></label>
         <label>Bundle format<select id="factoryFormat"><option value="both">DOCX + PDF</option><option value="pdf">PDF only</option><option value="docx">DOCX only</option></select></label>
@@ -219,6 +220,12 @@
       <div class="result-meta"><span id="factoryMeta">Loading current radar jobs…</span><span id="factoryProfileNote"><i class="signal-dot"></i> Gaps are reported, never written into a resume</span></div>
       <div class="factory-grid" id="factoryGrid"><div class="factory-card skeleton-card"></div><div class="factory-card skeleton-card"></div><div class="factory-card skeleton-card"></div></div>
       <div class="factory-detail glass" id="factoryDetail" hidden></div>
+      <div class="factory-insights" id="factoryInsights">
+        <div class="insight-panel glass" id="insightFunnel"><span class="insight-label">APPLICATION FUNNEL</span><p class="insight-empty">Loading…</p></div>
+        <div class="insight-panel glass" id="insightGaps"><span class="insight-label">GAPS ACROSS YOUR LIVE JDS</span><p class="insight-empty">Loading…</p></div>
+        <div class="insight-panel glass" id="insightReposts"><span class="insight-label">REPOST / GHOST CHECK</span><p class="insight-empty">Loading…</p></div>
+        <div class="insight-panel glass" id="insightStack"><span class="insight-label">RESUME STACK</span><p class="insight-empty">Loading…</p></div>
+      </div>
       <p class="factory-footnote">Readiness percentages are deterministic profile-vs-JD diagnostics, not employer ATS scores. Nothing is submitted to an employer, and no ATS pass or interview can be guaranteed. Verify each live posting before applying.</p>
     </section>
 

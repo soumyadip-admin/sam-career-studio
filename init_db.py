@@ -259,6 +259,16 @@ def init_db() -> None:
       salary_text TEXT, employment_type TEXT, freshness_verified INTEGER NOT NULL DEFAULT 0,
       fit_tier TEXT DEFAULT 'Explore', excluded_reason TEXT
     );
+    CREATE TABLE IF NOT EXISTS follow_ups (
+      job_id INTEGER PRIMARY KEY, follow_up_on TEXT, note TEXT, updated_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS resume_artifacts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER, job_url TEXT, job_title TEXT, company TEXT,
+      template TEXT, family TEXT, readiness INTEGER, analysis_id TEXT, kind TEXT, file_format TEXT,
+      filename TEXT, sha256 TEXT, bytes INTEGER, pipeline_job_id INTEGER, created_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_resume_artifacts_job ON resume_artifacts(job_id);
+    CREATE INDEX IF NOT EXISTS idx_resume_artifacts_created ON resume_artifacts(created_at);
     CREATE INDEX IF NOT EXISTS idx_live_role ON live_scraped_jobs(role_query, match_score DESC);
     CREATE INDEX IF NOT EXISTS idx_live_seen ON live_scraped_jobs(last_seen_at DESC);
     CREATE TABLE IF NOT EXISTS projects (

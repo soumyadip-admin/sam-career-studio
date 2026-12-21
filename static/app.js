@@ -601,10 +601,19 @@ function renderFactoryCards() {
     }
     const matched = (job.matched || []).slice(0, 5);
     const gaps = job.missing || [];
+    const layoutKey = (job.auto_layout && job.auto_layout.key) || 'shareable';
+    const layoutLabel = (job.auto_layout && job.auto_layout.label) || 'Shareable ATS';
+    const knockout = job.knockout_summary || {status: 'CLEAR', headline: 'No hard gate found'};
+    const knockoutClass = knockout.status === 'BLOCKED' ? 'blocked' : knockout.status === 'REVIEW' ? 'review' : 'clear';
     return `<article class="factory-card">
       <div class="factory-card-top">
         <div class="factory-score ${factoryScoreTone(job.score)}"><strong>${Number(job.score || 0)}</strong><small>readiness</small></div>
         <div><span class="factory-source">${esc(job.source || 'source')} · ${esc(job.location || 'location not supplied')}</span><h3>${esc(job.title || '')}</h3><p class="company-name">${esc(job.company || 'Company not supplied')}</p></div>
+      </div>
+      <div class="factory-badges">
+        <span class="layout-badge" title="${esc((job.auto_layout && job.auto_layout.reason) || '')}">${esc(layoutLabel)}</span>
+        <span class="knockout-badge ${knockoutClass}" title="${esc(knockout.headline)}">${knockout.status === 'CLEAR' ? 'No hard gate' : knockout.status === 'BLOCKED' ? 'Gate blocked' : 'Gate review'}</span>
+        ${job.wildcard ? '<span class="knockout-badge review">Thin JD</span>' : ''}
       </div>
       <div class="chip-list factory-chips">${matched.map(label => `<span class="match">${esc(label)}</span>`).join('') || '<span>No supported skill group detected</span>'}</div>
       <p class="factory-gap-line">${gaps.length ? `<b>Kept out of the file:</b> ${esc(gaps.join(', '))}` : '<b>No detected skill gaps</b> for this posting.'}${job.wildcard ? ' Thin captured description — open the posting before applying.' : ''}</p>
@@ -612,12 +621,14 @@ function renderFactoryCards() {
         <button class="btn btn-secondary btn-small factory-preview" data-id="${job.id}">Preview &amp; audit</button>
         <button class="btn btn-primary btn-small factory-download" data-id="${job.id}" data-format="pdf">PDF</button>
         <button class="btn btn-secondary btn-small factory-download" data-id="${job.id}" data-format="docx">DOCX</button>
+        <button class="btn btn-secondary btn-small factory-cover" data-id="${job.id}">Cover letter</button>
         <a class="btn btn-ghost btn-small" href="${safeUrl(job.url)}" target="_blank" rel="noopener">Posting ↗</a>
       </div>
     </article>`;
   }).join('');
   $$('.factory-preview').forEach(button => button.addEventListener('click', () => previewFactoryJob(Number(button.dataset.id))));
   $$('.factory-download').forEach(button => button.addEventListener('click', () => downloadFactoryResume(Number(button.dataset.id), button.dataset.format, button)));
+  $$('.factory-cover').forEach(button => button.addEventListener('click', () => downloadFactoryResume(Number(button.dataset.id), 'pdf', button, 'cover_letter')));
 }
 function factoryChecks(checks = []) {
   return checks.map(check => `<div class="ats-check ${check.passed ? 'pass' : 'fail'}"><b>${check.passed ? '✓' : '✕'} ${esc(check.check)}</b><small>${esc(check.detail)}</small></div>`).join('');
@@ -640,6 +651,8 @@ async function previewFactoryJob(id) {
         <div class="resume-score"><strong>${Number(result.score || 0)}%</strong><small>readiness diagnostic</small></div>
       </div>
       <p class="resume-disclaimer">${esc(result.disclaimer || '')}</p>
+      <div class="layout-explain"><b>Layout chosen:</b> ${esc(result.template_label)} — ${esc((result.layout && result.layout.reason) || '')}</div>
+      ${(result.knockout || []).length ? `<div class="knockout-grid">${result.knockout.map(gate => `<div class="knockout-row ${gate.status.toLowerCase()}"><b>${esc(gate.status)} · ${esc(gate.gate)}</b><span>${esc(gate.detail)}</span><small>${esc(gate.advice)}</small></div>`).join('')}</div>` : ''}
       ${result.thin_description ? '<p class="resume-warning">The scanner captured only a thin description for this posting, so matching used the title, location and source fields. Open the original posting and re-run the studio with the full JD before applying.</p>' : ''}
       ${result.eligibility_warning ? `<p class="resume-warning">${esc(result.eligibility_warning)}</p>` : ''}
       <div class="factory-detail-grid">
@@ -658,10 +671,17 @@ async function previewFactoryJob(id) {
       <div class="resume-downloads">
         <button class="btn btn-primary" id="factoryDetailPdf">Download ATS PDF</button>
         <button class="btn btn-secondary" id="factoryDetailDocx">Download ATS DOCX</button>
+        <button class="btn btn-secondary" id="factoryDetailCover">Cover letter</button>
         <a class="btn btn-secondary" href="${safeUrl(result.job.url)}" target="_blank" rel="noopener">Open original posting ↗</a>
+      </div>
+      <div class="prep-split">
+        <div><h4>INTERVIEW PREP FOR THIS POSTING</h4><div id="factoryPrep"><small>Loading…</small></div></div>
+        <div><h4>REFERRAL / OUTREACH NOTE</h4><div id="factoryReferral"><small>Loading…</small></div></div>
       </div>`;
     $('#factoryDetailPdf').addEventListener('click', event => downloadFactoryResume(id, 'pdf', event.currentTarget));
     $('#factoryDetailDocx').addEventListener('click', event => downloadFactoryResume(id, 'docx', event.currentTarget));
+    $('#factoryDetailCover')?.addEventListener('click', event => downloadFactoryResume(id, 'pdf', event.currentTarget, 'cover_letter'));
+    loadPrepAndReferral(id);
   } catch (error) {
     panel.innerHTML = `<div class="factory-detail-head"><div><span>UNAVAILABLE</span><h3>Could not build this resume</h3></div></div><p class="company-name">${esc(error.message)}</p>`;
   }
@@ -694,17 +714,18 @@ async function saveFactoryBlob(response, fallback) {
   document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1500);
   return filename;
 }
-async function downloadFactoryResume(id, fileFormat, button) {
+async function downloadFactoryResume(id, fileFormat, button, documentKind = 'resume') {
   const job = state.factoryJobs.find(item => item.id === id);
   const oldLabel = button?.textContent;
-  if (button) { button.disabled = true; button.textContent = 'Building…'; }
+  if (button) { button.disabled = true; button.textContent = documentKind === 'cover_letter' ? 'Writing…' : 'Building…'; }
   try {
     const response = await factoryFetch('/api/resume/factory/download', {
-      job_id: id, file_format: fileFormat, template: $('#factoryTemplate').value,
+      job_id: id, file_format: fileFormat, template: $('#factoryTemplate').value, document: documentKind,
     });
     const failed = Number(response.headers.get('X-ATS-Checks-Failed') || 0);
-    const filename = await saveFactoryBlob(response, `Soumyadip_Sarkar_${fileFormat === 'pdf' ? 'PDF' : 'DOCX'}.${fileFormat}`);
-    toast(`${filename} downloaded · readiness ${response.headers.get('X-Readiness-Score') || '—'}%${failed ? ` · ${failed} audit check(s) flagged` : ' · all ATS checks passed'}`);
+    const filename = await saveFactoryBlob(response, `Soumyadip_Sarkar_${documentKind === 'cover_letter' ? 'Cover_Letter' : 'ATS'}.${fileFormat}`);
+    if (documentKind === 'cover_letter') toast(`${filename} downloaded. Read it once before sending — it is written from your own evidence.`);
+    else toast(`${filename} · layout ${response.headers.get('X-ATS-Layout') || '—'} · readiness ${response.headers.get('X-Readiness-Score') || '—'}%${failed ? ` · ${failed} audit check(s) flagged` : ' · all ATS checks passed'} · gate ${response.headers.get('X-Knockout-Status') || '—'}`);
     if (job) state.lastFactoryJob = job;
   } catch (error) { toast(error.message, 'error'); }
   finally { if (button) { button.disabled = false; button.textContent = oldLabel; } }
@@ -725,6 +746,56 @@ async function downloadFactoryBundle() {
     toast(`${filename} downloaded with ${ids.length} tailored resumes, JDs and the ATS audit sheet.`);
   } catch (error) { toast(error.message, 'error'); }
   finally { button.disabled = false; button.textContent = label; }
+}
+
+
+async function loadPrepAndReferral(id) {
+  const prep = $('#factoryPrep'), referral = $('#factoryReferral');
+  try {
+    const data = await api(`/api/resume/factory/job/${id}/interview-prep`);
+    prep.innerHTML = `<ol class="prep-list">${(data.questions || []).map(q => `<li><b>${esc(q.question)}</b><span>${esc(q.evidence)}</span></li>`).join('')}</ol>`;
+  } catch (error) { prep.innerHTML = `<small>${esc(error.message)}</small>`; }
+  try {
+    const data = await api(`/api/resume/factory/job/${id}/referral-note`);
+    referral.innerHTML = `<p class="referral-note">${esc(data.note)}</p><small>${esc(data.advice)}</small><button class="btn btn-secondary btn-small" id="copyReferral">Copy note</button>`;
+    $('#copyReferral')?.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(data.note); toast('Referral note copied. Personalise the first line before sending.'); }
+      catch { toast('Copy failed — select the text manually.', 'error'); }
+    });
+  } catch (error) { referral.innerHTML = `<small>${esc(error.message)}</small>`; }
+}
+async function loadFollowUps() {
+  const container = $('#followUpQueue');
+  if (!container) return;
+  try {
+    const data = await api('/api/follow-ups');
+    const items = data.items || [];
+    if (!items.length) { container.innerHTML = ''; return; }
+    container.innerHTML = `<div class="queue-head"><span>FOLLOW-UP QUEUE</span><small>${data.overdue} overdue · ${data.due_today} due today · ${esc(data.rule)}</small></div>
+      <div class="queue-items">${items.slice(0, 6).map(item => `<button class="queue-item ${item.state}" data-job="${item.job_id}"><b>${esc(item.title || 'Role')}</b><span>${esc(item.company || '')} · ${esc(item.status)} · ${item.state === 'overdue' ? `${Math.abs(item.days_until)}d overdue` : item.state === 'due' ? 'due today' : `in ${item.days_until}d`}</span></button>`).join('')}</div>`;
+    $$('.queue-item').forEach(button => button.addEventListener('click', async () => {
+      try {
+        await api(`/api/jobs/${button.dataset.job}/follow-up`, {method:'POST', body:JSON.stringify({days: 7})});
+        toast('Follow-up logged for 7 business days from today.'); loadFollowUps();
+      } catch (error) { toast(error.message, 'error'); }
+    }));
+  } catch { container.innerHTML = ''; }
+}
+async function loadInsights() {
+  try {
+    const [funnel, gaps, reposts, stack] = await Promise.all([
+      api('/api/insights/funnel'), api('/api/insights/gaps'), api('/api/insights/reposts'), api('/api/resume/stack'),
+    ]);
+    $('#insightFunnel').innerHTML = `<span class="insight-label">APPLICATION FUNNEL</span>
+      <div class="funnel-row">${Object.entries(funnel.by_status || {}).map(([stage, count]) => `<div><b>${count}</b><small>${esc(stage)}</small></div>`).join('')}</div>
+      <p class="insight-note">${funnel.applied ? `${funnel.interview_rate}% of applications reached interview · ${funnel.resume_versions && Object.keys(funnel.resume_versions).length} resume layouts used` : 'Move cards to Applied to start measuring your own funnel.'}</p>`;
+    $('#insightGaps').innerHTML = `<span class="insight-label">GAPS ACROSS YOUR LIVE JDS</span>
+      ${(gaps.gaps || []).length ? `<ul class="insight-list">${gaps.gaps.slice(0, 5).map(g => `<li><b>${esc(g.gap)}</b><span>${g.jobs}/${gaps.scanned_jobs} postings (${g.share}%) · ${esc(g.suggestion.task)}</span></li>`).join('')}</ul>` : '<p class="insight-empty">No repeated gap across the last 14 days.</p>'}`;
+    $('#insightReposts').innerHTML = `<span class="insight-label">REPOST / GHOST CHECK</span>
+      ${(reposts.items || []).length ? `<ul class="insight-list">${reposts.items.slice(0, 4).map(r => `<li><b>${esc(r.title)}</b><span>${esc(r.company)} · listed ${r.count}× on ${r.sources.join(', ')}</span></li>`).join('')}</ul>` : '<p class="insight-empty">No duplicate title + company pairs in the last 30 days.</p>'}`;
+    $('#insightStack').innerHTML = `<span class="insight-label">RESUME STACK</span>
+      ${(stack.items || []).length ? `<ul class="insight-list">${stack.items.slice(0, 5).map(a => `<li><b>${esc(a.filename)}</b><span>${esc(a.job_title || '')} · ${esc(a.template)} · ${a.readiness || '—'}% · ${esc(a.file_format.toUpperCase())}</span></li>`).join('')}</ul>` : '<p class="insight-empty">Download a resume and it lands here with its fingerprint.</p>'}`;
+  } catch (error) { /* insights are secondary; keep the page usable */ }
 }
 
 async function runATS() {
@@ -847,6 +918,7 @@ function bindEvents() {
   $('#runAts').addEventListener('click', runATS);
   $('#factoryRefresh').addEventListener('click', loadFactory);
   $('#factoryBundle').addEventListener('click', downloadFactoryBundle);
+  $('#factoryDetail')?.addEventListener('click', () => {});
   ['#factoryTemplate', '#factoryLocation', '#factoryLimit'].forEach(selector =>
     $(selector).addEventListener('change', () => { $('#factoryDetail').hidden = true; loadFactory(); }));
   $('#menuButton').addEventListener('click', () => { const open=$('#nav').classList.toggle('open'); $('#menuButton').setAttribute('aria-expanded', String(open)); });
@@ -886,7 +958,7 @@ async function initialize() {
   await registerPWA();
   try {
     await preparePrivateAccess();
-    await Promise.all([loadRoles(), loadMetrics(), loadPipeline(), loadProjects(), loadSkills(), loadQuestions(), loadTrends(), loadShortlist(), loadFactory()]);
+    await Promise.all([loadRoles(), loadMetrics(), loadPipeline(), loadProjects(), loadSkills(), loadQuestions(), loadTrends(), loadShortlist(), loadFactory(), loadFollowUps(), loadInsights()]);
     await Promise.all([loadPortals(), loadLiveJobs()]);
     const status = await api('/api/scraper/status');
     if (status.running) {
