@@ -32,6 +32,8 @@
       <a href="#resume">Resume</a>
       <a href="#factory">Factory</a>
       <a href="#outreach">Outreach</a>
+      <a href="#letters">Cover letters</a>
+      <a href="#interviews">Interviews</a>
       <a href="#projects">Projects</a>
       <a href="#roadmap">Roadmap</a>
       <a href="#skills">Skills</a>
@@ -273,15 +275,86 @@
         </div>
       </div>
 
+      <div class="automation-panel glass" id="automationPanel">
+        <div class="panel-title">
+          <div><span>DAILY AUTOMATION</span><h3>Send the batch for me</h3></div>
+          <div class="automation-switch"><label class="checkbox-row"><input type="checkbox" id="autoEnabled" checked><span>Run every working day</span></label></div>
+        </div>
+        <div class="automation-grid">
+          <label>Emails per day<input id="autoCap" type="number" min="1" max="40" value="20"></label>
+          <label>From<input id="autoStart" type="time" value="09:30"></label>
+          <label>Until<input id="autoEnd" type="time" value="19:00"></label>
+          <label>Gap between sends (s)<input id="autoGap" type="number" min="30" max="600" step="15" value="120"></label>
+          <label>Minimum match %<input id="autoScore" type="number" min="0" max="100" step="5" value="55"></label>
+        </div>
+        <div class="automation-status" id="automationStatus"><span class="insight-empty">Loading the queue…</span></div>
+        <div class="automation-queue" id="automationQueue"></div>
+        <div class="automation-actions">
+          <button class="btn btn-secondary" id="autoSave" type="button">Save settings</button>
+          <button class="btn btn-secondary" id="autoDryRun" type="button">Preview today's batch</button>
+          <button class="btn btn-primary" id="autoSendNow" type="button">Send the batch now</button>
+        </div>
+        <div class="automation-report" id="automationReport"></div>
+      </div>
+
       <div class="outreach-log glass">
         <div class="panel-title"><div><span>OUTREACH LOG</span><h3>What you have sent, to whom</h3></div><small id="outreachCounts"></small></div>
         <div id="outreachLog"><p class="insight-empty">No emails yet.</p></div>
       </div>
     </section>
 
+
+    <section id="letters" class="content-section section-wrap letters-section">
+      <div class="section-heading">
+        <div><div class="section-index">06 / LETTERS</div><h2>Cover <em>letters</em></h2><p>One letter per live posting, written from that posting's requirements and your own evidence. Read it here, then download it in the format the portal wants.</p></div>
+        <div class="heading-actions"><button class="btn btn-secondary btn-small" id="lettersRefresh" type="button">Reload</button><button class="btn btn-primary btn-small" id="lettersBundle" type="button">Download every letter (ZIP)</button></div>
+      </div>
+      <div class="result-meta"><span id="lettersMeta">Loading live postings…</span><span id="lettersNote"><i class="signal-dot"></i> Nothing is copied between postings</span></div>
+      <div class="letter-grid" id="letterGrid"><div class="letter-card skeleton-card"></div><div class="letter-card skeleton-card"></div></div>
+    </section>
+
+    <section id="interviews" class="content-section section-wrap interviews-section">
+      <div class="section-heading">
+        <div><div class="section-index">07 / INTERVIEWS</div><h2>Arrange the <em>interview</em></h2><p>Paste the recruiter's reply, pick a slot, and the app builds the confirmation email and a calendar invite. The tracker keeps every round in one place with a prep sheet attached to the posting.</p></div>
+        <div class="resume-source-badge"><span>TIMEZONE</span><b>Asia/Kolkata (IST)</b><small id="interviewCounts">No interviews yet</small></div>
+      </div>
+
+      <div class="interview-grid">
+        <div class="interview-arrange glass">
+          <div class="panel-title"><div><span>STEP 1</span><h3>Paste the recruiter's reply</h3></div></div>
+          <textarea id="replyText" rows="5" placeholder="Paste what the recruiter wrote, e.g. “Are you available on 24 Dec at 11 am for a video call?”"></textarea>
+          <div class="interview-row">
+            <label>Posting<select id="interviewJob"><option value="">Pick a live posting</option></select></label>
+          </div>
+          <div class="interview-row">
+            <label>Mode<select id="interviewMode"><option>Video call</option><option>Phone call</option><option>In person</option><option>Assignment round</option><option>HR round</option></select></label>
+            <label>Meeting link<input id="interviewLink" type="url" placeholder="https://meet.google.com/…"></label>
+          </div>
+          <div class="interview-row">
+            <label>Interviewer<input id="interviewerName" type="text" placeholder="Who you will speak to"></label>
+            <label>Status<select id="interviewStatus"><option>Proposed</option><option>Confirmed</option></select></label>
+          </div>
+          <div class="slot-strip" id="slotStrip"></div>
+          <div class="interview-row">
+            <label>Or pick a time yourself<input id="interviewWhen" type="datetime-local"></label>
+          </div>
+          <div class="interview-actions">
+            <button class="btn btn-secondary" id="parseReply" type="button">Find the time</button>
+            <button class="btn btn-primary" id="createInterview" type="button">Add to tracker</button>
+          </div>
+          <p class="kind-help" id="interviewHint">Nothing is booked with anyone: the app prepares the email, the calendar file and the tracker entry, and you send.</p>
+        </div>
+
+        <div class="interview-tracker glass">
+          <div class="panel-title"><div><span>STEP 2</span><h3>Your rounds</h3></div><span class="compose-count" id="interviewNext"></span></div>
+          <div id="interviewList"><p class="insight-empty">No interviews yet. Paste a reply on the left to add the first round.</p></div>
+        </div>
+      </div>
+    </section>
+
     <section id="projects" class="content-section section-wrap">
       <div class="section-heading">
-        <div><div class="section-index">06 / BUILD</div><h2>Enterprise project <em>lab</em></h2><p>Sixteen interview-ready blueprints from fundamentals to production architecture.</p></div>
+        <div><div class="section-index">08 / BUILD</div><h2>Enterprise project <em>lab</em></h2><p>Sixteen interview-ready blueprints from fundamentals to production architecture.</p></div>
         <div class="project-legend"><span><i class="dot basic"></i> Foundation</span><span><i class="dot intermediate"></i> Intermediate</span><span><i class="dot advanced"></i> Advanced</span></div>
       </div>
       <div class="project-grid" id="projectGrid"><div class="project-card skeleton-card"></div><div class="project-card skeleton-card"></div></div>
@@ -294,7 +367,7 @@
 
     <section id="roadmap" class="content-section section-wrap">
       <div class="section-heading">
-        <div><div class="section-index">07 / TRANSITION</div><h2>Data Analyst <em>roadmap</em></h2><p>A complete domain-change path from BPO operations experience to evidence-backed analytics work.</p></div>
+        <div><div class="section-index">09 / TRANSITION</div><h2>Data Analyst <em>roadmap</em></h2><p>A complete domain-change path from BPO operations experience to evidence-backed analytics work.</p></div>
         <div class="roadmap-progress"><div><strong id="roadmapPercent">0%</strong><small id="roadmapCount">0 of 0 complete</small></div><span><i id="roadmapBar"></i></span></div>
       </div>
       <div class="roadmap-priority glass"><b>YOUR TRANSFERABLE ADVANTAGE</b><p>Use your operations, SLA, AHT, WFM and stakeholder experience as business context—but prove the domain change with SQL, Power BI, Excel, Python and portfolio evidence. Do not present BPO process work as the target role.</p></div>
@@ -304,7 +377,7 @@
 
     <section id="skills" class="content-section section-wrap">
       <div class="section-heading">
-        <div><div class="section-index">08 / SHARPEN</div><h2>Skills mastery <em>matrix</em></h2><p>Adjust self-assessments as evidence grows. Changes save immediately.</p></div>
+        <div><div class="section-index">10 / SHARPEN</div><h2>Skills mastery <em>matrix</em></h2><p>Adjust self-assessments as evidence grows. Changes save immediately.</p></div>
         <div class="readiness-ring"><span id="readinessValue">—</span><small>readiness</small></div>
       </div>
       <div class="skill-grid" id="skillGrid"></div>
@@ -312,7 +385,7 @@
 
     <section id="interview" class="content-section section-wrap split-section">
       <div class="interview-panel glass">
-        <div class="section-index">09 / PRACTICE</div>
+        <div class="section-index">11 / PRACTICE</div>
         <h2>Technical interview <em>simulator</em></h2>
         <div class="sim-controls"><select id="interviewCategory"><option value="">All domains</option><option>SQL</option><option>Power BI</option><option>WFM</option><option>Python</option><option>Analytics</option><option>Architecture</option><option>Behavioral</option></select><select id="interviewDifficulty"><option value="">All levels</option><option>Intermediate</option><option>Advanced</option></select></div>
         <div class="question-card" id="questionCard">
@@ -324,7 +397,7 @@
       </div>
 
       <div id="ats" class="ats-panel glass">
-        <div class="section-index">10 / QUICK CHECK</div>
+        <div class="section-index">12 / QUICK CHECK</div>
         <h2>ATS resume <em>matcher</em></h2>
         <p>Paste a real job description. The score is transparent keyword coverage—not a fake recruiter prediction.</p>
         <label>Target job title<input id="atsTitle" placeholder="e.g. Workforce Management Analyst"></label>

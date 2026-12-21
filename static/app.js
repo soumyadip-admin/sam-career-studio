@@ -997,6 +997,256 @@ async function sendOutreach(saveOnly = false) {
     button.disabled = false; button.textContent = label;
   }
 }
+
+/* ---------------- Cover letters tab ---------------- */
+async function loadLetters() {
+  const meta = $('#lettersMeta');
+  meta.textContent = 'Writing letters for the current radar jobs…';
+  try {
+    const data = await api('/api/cover-letters?limit=12');
+    state.letters = data.items || [];
+    $('#lettersNote').innerHTML = `<i class="signal-dot"></i> ${esc((data.note || '').slice(0, 76))}…`;
+    meta.textContent = `${data.count} letters from live postings · every letter is a separate draft`;
+    renderLetters();
+  } catch (error) {
+    meta.textContent = 'Cover letters could not load: ' + error.message;
+    $('#letterGrid').innerHTML = `<div class="letter-card"><h3>No letters yet</h3><p class="company-name">Refresh the radar, then reload this tab.</p></div>`;
+  }
+}
+function renderLetters() {
+  const items = state.letters || [];
+  const grid = $('#letterGrid');
+  if (!items.length) { grid.innerHTML = `<div class="letter-card"><h3>No live postings</h3><p class="company-name">The letters come from the live radar. Refresh the radar first.</p></div>`; return; }
+  grid.innerHTML = items.map(item => {
+    if (item.error) {
+      return `<article class="letter-card"><header><div><h3>${esc(item.title || 'Role')}</h3><p class="company-name">${esc(item.company || '')}</p></div></header><p class="company-name">Skipped: ${esc(item.error)}</p></article>`;
+    }
+    return `<article class="letter-card" data-job="${item.job_id}">
+      <header><div><h3>${esc(item.title || 'Role')}</h3><p class="company-name">${esc(item.company || '')} · ${esc(item.location || '')}</p></div><span class="letter-badge">${esc(item.layout)}</span></header>
+      <div class="letter-preview">${esc(item.text)}</div>
+      <div class="letter-actions">
+        <button class="btn btn-primary btn-small letter-pdf" data-job="${item.job_id}">PDF</button>
+        <button class="btn btn-secondary btn-small letter-docx" data-job="${item.job_id}">DOCX</button>
+        <a class="btn btn-secondary btn-small" href="/api/cover-letters/${item.job_id}/text" download>TXT</a>
+        <button class="btn btn-secondary btn-small letter-copy" data-job="${item.job_id}">Copy</button>
+        <button class="btn btn-ghost btn-small letter-email" data-job="${item.job_id}">✉ Email this</button>
+      </div>
+      <p class="company-name">${item.words} words · ${esc(item.family_label || item.family || '')} · readiness ${item.readiness || '—'}%</p>
+    </article>`;
+  }).join('');
+  $$('.letter-pdf').forEach(button => button.addEventListener('click', () => downloadLetter(Number(button.dataset.job), 'pdf', button)));
+  $$('.letter-docx').forEach(button => button.addEventListener('click', () => downloadLetter(Number(button.dataset.job), 'docx', button)));
+  $$('.letter-copy').forEach(button => button.addEventListener('click', async () => {
+    const item = (state.letters || []).find(letter => letter.job_id === Number(button.dataset.job));
+    try { await navigator.clipboard.writeText(item.text); toast('Cover letter copied — paste it into the portal field.'); }
+    catch { toast('Copy failed — select the text manually.', 'error'); }
+  }));
+  $$('.letter-email').forEach(button => button.addEventListener('click', () => jumpToOutreach(Number(button.dataset.job))));
+}
+async function downloadLetter(jobId, format, button) {
+  const label = button.textContent;
+  button.disabled = true; button.textContent = '…';
+  try {
+    const response = await factoryFetch('/api/resume/factory/download', {
+      job_id: jobId, file_format: format, template: 'auto', document: 'cover_letter',
+    });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || 'Download failed');
+    const blob = await response.blob();
+    const name = `Soumyadip_Sarkar_Cover_Letter.${format}`;
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob); link.download = name; link.click();
+    URL.revokeObjectURL(link.href);
+    toast(`${name} downloaded.`);
+  } catch (error) { toast(error.message, 'error'); }
+  finally { button.disabled = false; button.textContent = label; }
+}
+
+/* ---------------- Daily automation ---------------- */
+async function loadAutomation() {
+  try {
+    const data = await api('/api/outreach/automation');
+    renderAutomation(data);
+  } catch (error) {
+    $('#automationStatus').innerHTML = `<span class="insight-empty">Automation unavailable: ${esc(error.message)}</span>`;
+  }
+}
+function renderAutomation(data) {
+  const settings = data.settings || {};
+  $('#autoEnabled').checked = Boolean(settings.auto_enabled);
+  $('#autoCap').value = settings.daily_cap ?? 20;
+  $('#autoStart').value = settings.window_start || '09:30';
+  $('#autoEnd').value = settings.window_end || '19:00';
+  $('#autoGap').value = settings.gap_seconds ?? 120;
+  $('#autoScore').value = settings.min_score ?? 55;
+  const delivery = data.configured ? '<span class="pill ready">SMTP ready</span>' : '<span class="pill paused">Gmail link mode</span>';
+  const paused = settings.auto_enabled ? '' : '<span class="pill paused">Paused</span>';
+  const windowState = data.in_window ? '<span class="pill ready">inside window</span>' : '<span class="pill off">outside window</span>';
+  $('#automationStatus').innerHTML = `<b>${data.sent_today}/${data.cap}</b> sent today · <b>${data.queue_size}</b> queued ·
+    window ${esc(data.window)} ${windowState} ${delivery} ${paused}
+    <span class="insight-empty">${esc(data.note || '')}</span>`;
+  $('#automationQueue').innerHTML = (data.queue || []).slice(0, 8).map(item =>
+    `<div class="auto-queue-row"><b>${esc(item.title || '')}</b><span>${esc(item.company || '')} · ${esc(item.to || '')}</span><em>${item.score || 0}%</em></div>`
+  ).join('') || '<p class="insight-empty">No posting has a recruiter address saved yet, so the queue is empty. Add one with ✉ Email → Recruiter email.</p>';
+  $('#automationReport').innerHTML = (data.runs || []).slice(0, 4).map(run => {
+    const entries = (run.report && run.report.entries) || [];
+    const detail = entries.slice(0, 3).map(entry =>
+      `<span class="${entry.status === 'sent' ? 'ok' : entry.status === 'failed' ? 'fail' : 'skip'}">${esc(entry.title || '')}: ${esc(entry.status)}${entry.why ? ' — ' + esc(entry.why) : ''}</span>`).join(' · ');
+    return `<div class="auto-report-row"><span>${esc(run.run_on || '')}</span><span>${run.sent} sent · ${run.skipped} skipped · ${run.failed} failed ${detail ? ' — ' + detail : ''}</span><span>${esc(run.reason || '')}</span></div>`;
+  }).join('') || '<p class="insight-empty">No batch has run yet. “Preview today’s batch” shows exactly what would go out without sending.</p>';
+}
+async function saveAutomation() {
+  try {
+    const data = await api('/api/outreach/automation', {method: 'POST', body: JSON.stringify({
+      auto_enabled: $('#autoEnabled').checked,
+      daily_cap: Number($('#autoCap').value) || 20,
+      window_start: $('#autoStart').value || '09:30',
+      window_end: $('#autoEnd').value || '19:00',
+      gap_seconds: Number($('#autoGap').value) || 0,
+      min_score: Number($('#autoScore').value) || 0,
+    })});
+    renderAutomation({...data.status, runs: []});
+    toast('Automation settings saved.');
+    loadAutomation();
+  } catch (error) { toast(error.message, 'error'); }
+}
+async function runAutomation(dryRun) {
+  const button = dryRun ? $('#autoDryRun') : $('#autoSendNow');
+  const label = button.textContent;
+  if (!dryRun && !confirm('Send today’s batch now to the saved recruiter addresses? Each posting gets one email, ever.')) return;
+  button.disabled = true; button.textContent = dryRun ? 'Checking…' : 'Sending…';
+  try {
+    const result = await api('/api/outreach/run-daily', {method: 'POST', body: JSON.stringify({dry_run: dryRun})});
+    toast(result.message);
+    if (result.entries) {
+      $('#automationReport').innerHTML = result.entries.map(entry =>
+        `<div class="auto-report-row"><span>${esc(entry.status)}</span><span>${esc(entry.title || '')}${entry.why ? ' — ' + esc(entry.why) : ''}${entry.subject ? ' — ' + esc(entry.subject) : ''}</span><span>${esc(entry.to || '')}</span></div>`).join('');
+    }
+    loadAutomation();
+    loadOutreach();
+    loadFollowUps();
+  } catch (error) { toast(error.message, 'error'); }
+  finally { button.disabled = false; button.textContent = label; }
+}
+
+/* ---------------- Interviews ---------------- */
+async function loadInterviews() {
+  try {
+    const data = await api('/api/interviews');
+    state.interviews = data.items || [];
+    const counts = data.counts || {};
+    $('#interviewCounts').textContent = `${counts.upcoming} upcoming · ${counts.confirmed} confirmed`;
+    const next = (data.upcoming || [])[0];
+    $('#interviewNext').textContent = next ? `Next: ${next.local_label}` : 'Nothing scheduled';
+    renderInterviews(data);
+  } catch (error) {
+    $('#interviewList').innerHTML = `<p class="insight-empty">Interviews unavailable: ${esc(error.message)}</p>`;
+  }
+  interviewJobOptions();
+  try {
+    const slots = await api('/api/interviews/slots?count=3');
+    state.interviewSlots = slots.slots || [];
+    renderSlotStrip(state.interviewSlots);
+  } catch { /* suggestions are optional */ }
+}
+function interviewJobOptions() {
+  const select = $('#interviewJob');
+  if (!select) return;
+  const jobs = state.factoryJobs || [];
+  const current = select.value;
+  select.innerHTML = '<option value="">Pick a live posting</option>' + jobs.map(job =>
+    `<option value="${job.id}">${esc(job.title)} · ${esc(job.company || '')}</option>`).join('');
+  if (current) select.value = current;
+}
+function renderSlotStrip(slots) {
+  $('#slotStrip').innerHTML = (slots || []).map(slot =>
+    `<button type="button" data-iso="${esc(slot.iso)}">${esc(slot.label)}</button>`).join('');
+  $$('#slotStrip button').forEach(button => button.addEventListener('click', () => {
+    $$('#slotStrip button').forEach(other => other.classList.remove('active'));
+    button.classList.add('active');
+    $('#interviewWhen').value = button.dataset.iso.slice(0, 16);
+  }));
+}
+function renderInterviews(data) {
+  const items = data.items || [];
+  const box = $('#interviewList');
+  if (!items.length) {
+    box.innerHTML = '<p class="insight-empty">No interviews yet. Paste a recruiter reply on the left to add the first round.</p>';
+    return;
+  }
+  box.innerHTML = `<div class="interview-list">` + items.map(item => `
+    <article class="interview-card ${esc(item.state)}">
+      <header><h4>${esc(item.title || 'Interview')}</h4><span class="status-pill ${esc(item.status)}">${esc(item.status)}</span></header>
+      <div class="when">${esc(item.local_label)}</div>
+      <div class="meta"><span>${esc(item.company || '')}</span><span>${esc(item.mode || '')}</span>${item.interviewer ? `<span>${esc(item.interviewer)}</span>` : ''}${item.hours_until !== null ? `<span>in ${item.hours_until}h</span>` : ''}</div>
+      <div class="actions">
+        <a class="btn btn-secondary btn-small" href="${item.ics_url}">Calendar (.ics)</a>
+        ${item.prep_url ? `<button class="btn btn-secondary btn-small interview-prep" data-job="${item.job_id}">Prep sheet</button>` : ''}
+        <button class="btn btn-secondary btn-small interview-reply" data-id="${item.id}" data-job="${item.job_id || ''}">Confirmation email</button>
+        <button class="btn btn-ghost btn-small interview-confirm" data-id="${item.id}">${item.status === 'Confirmed' ? 'Mark completed' : 'Confirm'}</button>
+        <button class="btn btn-ghost btn-small interview-delete" data-id="${item.id}">Remove</button>
+      </div>
+    </article>`).join('') + '</div>';
+  $$('.interview-prep').forEach(button => button.addEventListener('click', () => {
+    document.querySelector('#factory').scrollIntoView({behavior: 'smooth'});
+    previewFactoryJob(Number(button.dataset.job));
+  }));
+  $$('.interview-reply').forEach(button => button.addEventListener('click', () => interviewReply(Number(button.dataset.id), Number(button.dataset.job) || null)));
+  $$('.interview-confirm').forEach(button => button.addEventListener('click', async () => {
+    const item = (state.interviews || []).find(record => record.id === Number(button.dataset.id));
+    const status = item && item.status === 'Confirmed' ? 'Completed' : 'Confirmed';
+    try { await api(`/api/interviews/${button.dataset.id}`, {method: 'PATCH', body: JSON.stringify({status})}); toast(`Marked ${status}.`); loadInterviews(); }
+    catch (error) { toast(error.message, 'error'); }
+  }));
+  $$('.interview-delete').forEach(button => button.addEventListener('click', async () => {
+    if (!confirm('Remove this interview from the tracker? The calendar file you already sent stays valid.')) return;
+    try { await api(`/api/interviews/${button.dataset.id}`, {method: 'DELETE'}); toast('Removed.'); loadInterviews(); }
+    catch (error) { toast(error.message, 'error'); }
+  }));
+}
+async function parseInterviewReply() {
+  const text = $('#replyText').value.trim();
+  if (!text) { toast('Paste the recruiter’s reply first.', 'error'); return; }
+  try {
+    const data = await api('/api/interviews/parse-reply', {method: 'POST', body: JSON.stringify({text})});
+    if ((data.proposed || []).length) {
+      $('#interviewWhen').value = data.proposed[0].iso.slice(0, 16);
+      toast(`Found: ${data.proposed[0].label}`);
+    } else {
+      toast('No date or time found — pick one of the suggested slots.');
+    }
+    if ((data.suggestions || []).length) { state.interviewSlots = data.suggestions; renderSlotStrip(data.suggestions); }
+    $('#interviewHint').textContent = data.advice;
+  } catch (error) { toast(error.message, 'error'); }
+}
+async function createInterview() {
+  const jobId = Number($('#interviewJob').value) || null;
+  const when = $('#interviewWhen').value;
+  if (!when) { toast('Pick a slot or a time first.', 'error'); return; }
+  try {
+    const record = await api('/api/interviews', {method: 'POST', body: JSON.stringify({
+      job_id: jobId, scheduled_for: new Date(when).toISOString(),
+      mode: $('#interviewMode').value, meeting_link: $('#interviewLink').value.trim(),
+      interviewer: $('#interviewerName').value.trim(), status: $('#interviewStatus').value,
+    })});
+    toast(`Added: ${record.local_label}`);
+    $('#replyText').value = ''; $('#interviewWhen').value = '';
+    loadInterviews();
+  } catch (error) { toast(error.message, 'error'); }
+}
+async function interviewReply(interviewId, jobId) {
+  if (!jobId) { toast('This interview is not linked to a live posting, so there is no draft to ground.', 'error'); return; }
+  try {
+    const draft = await api(`/api/jobs/${jobId}/interview-invite`, {
+      method: 'POST', body: JSON.stringify({interview_id: interviewId, mode: $('#interviewMode').value}),
+    });
+    $('#emailTo').value = draft.to || '';
+    $('#emailSubject').value = draft.subject;
+    $('#emailBody').value = draft.body;
+    updateEmailLinks();
+    document.querySelector('#outreach').scrollIntoView({behavior: 'smooth'});
+    toast('Confirmation email drafted below — review, then send.');
+  } catch (error) { toast(error.message, 'error'); }
+}
 async function runATS() {
   const job_description = $('#atsText').value.trim(), job_title = $('#atsTitle').value.trim() || 'Target role';
   if (job_description.length < 30) return toast('Paste at least 30 characters from a real job description.', 'error');
@@ -1119,6 +1369,13 @@ function bindEvents() {
   $('#factoryBundle').addEventListener('click', downloadFactoryBundle);
   $('#factoryDetail')?.addEventListener('click', () => {});
   $('#generateEmail')?.addEventListener('click', generateEmail);
+  $('#autoSave')?.addEventListener('click', saveAutomation);
+  $('#autoDryRun')?.addEventListener('click', () => runAutomation(true));
+  $('#autoSendNow')?.addEventListener('click', () => runAutomation(false));
+  $('#lettersRefresh')?.addEventListener('click', loadLetters);
+  $('#lettersBundle')?.addEventListener('click', downloadLetterBundle);
+  $('#parseReply')?.addEventListener('click', parseInterviewReply);
+  $('#createInterview')?.addEventListener('click', createInterview);
   $('#sendEmail')?.addEventListener('click', () => sendOutreach(false));
   $('#saveDraftEmail')?.addEventListener('click', () => sendOutreach(true));
   $('#copyEmail')?.addEventListener('click', async () => {
@@ -1172,7 +1429,7 @@ async function initialize() {
   await registerPWA();
   try {
     await preparePrivateAccess();
-    await Promise.all([loadRoles(), loadMetrics(), loadPipeline(), loadProjects(), loadSkills(), loadQuestions(), loadTrends(), loadShortlist(), loadFactory(), loadFollowUps(), loadInsights(), loadOutreach()]);
+    await Promise.all([loadRoles(), loadMetrics(), loadPipeline(), loadProjects(), loadSkills(), loadQuestions(), loadTrends(), loadShortlist(), loadFactory(), loadFollowUps(), loadInsights(), loadOutreach(), loadLetters(), loadInterviews(), loadAutomation()]);
     await Promise.all([loadPortals(), loadLiveJobs()]);
     const status = await api('/api/scraper/status');
     if (status.running) {
@@ -1192,3 +1449,21 @@ setInterval(() => {
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && navigator.onLine) Promise.all([loadMetrics(), loadLiveJobs(), loadShortlist()]).catch(()=>{});
 });
+
+async function downloadLetterBundle() {
+  const button = $('#lettersBundle');
+  const label = button.textContent;
+  button.disabled = true; button.textContent = 'Zipping…';
+  try {
+    const response = await factoryFetch('/api/cover-letters/bundle', {limit: 12});
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || 'Bundle failed');
+    const blob = await response.blob();
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = 'SAM_Cover_Letters.zip';
+    link.click();
+    URL.revokeObjectURL(link.href);
+    toast('Cover letter bundle downloaded.');
+  } catch (error) { toast(error.message, 'error'); }
+  finally { button.disabled = false; button.textContent = label; }
+}
