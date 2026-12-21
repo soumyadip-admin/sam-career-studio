@@ -127,10 +127,18 @@ def already_emailed(con: sqlite3.Connection) -> set[int]:
         "SELECT DISTINCT job_id FROM outreach_emails WHERE status='sent' AND job_id IS NOT NULL")}
 
 
+def emailed_addresses(con: sqlite3.Connection) -> set[str]:
+    """One address is contacted once, even if several postings publish it."""
+    outreach_engine.ensure_schema(con)
+    return {str(row[0]).lower() for row in con.execute(
+        "SELECT DISTINCT to_email FROM outreach_emails WHERE status='sent' AND COALESCE(to_email,'') <> ''")}
+
+
 def candidates(con: sqlite3.Connection, limit: int = 20, min_score: int = 0) -> list[dict]:
     """Live postings with a saved recruiter address, deduplicated and ranked."""
     con.row_factory = sqlite3.Row
     done = already_emailed(con)
+    contacted = emailed_addresses(con)
     rows = con.execute("""
         SELECT j.*, c.name AS recruiter_name, c.email AS recruiter_email, c.role AS recruiter_role
         FROM live_scraped_jobs j
@@ -146,6 +154,8 @@ def candidates(con: sqlite3.Connection, limit: int = 20, min_score: int = 0) -> 
         if job["id"] in done:
             continue
         if int(job.get("match_score") or 0) < min_score:
+            continue
+        if (job.get("recruiter_email") or "").lower() in contacted:
             continue
         queue.append(job)
         if len(queue) >= limit:
@@ -375,6 +385,58 @@ def status(con: sqlite3.Connection) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Daily discovery + mailbox sync (best effort, never fatal)
+# ---------------------------------------------------------------------------
+def _kv(con: sqlite3.Connection, key: str) -> str:
+    row = con.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return str(row[0]) if row else ""
+
+
+def _set_kv(con: sqlite3.Connection, key: str, value: str) -> None:
+    con.execute("""INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+                (key, value))
+    con.commit()
+
+
+def _discovery_due(con: sqlite3.Connection, local: datetime) -> bool:
+    last = _kv(con, "leads_last_run")
+    if not last:
+        return local.hour >= 8
+    return last[:10] != local.date().isoformat() and local.hour >= 8
+
+
+def _run_discovery(con: sqlite3.Connection) -> None:
+    try:
+        import recruiter_leads as leads
+        leads.run(con)
+        _set_kv(con, "leads_last_run", _now().isoformat())
+    except Exception:
+        pass
+
+
+def _mailbox_due(con: sqlite3.Connection, local: datetime) -> bool:
+    last = _kv(con, "mailbox_last_sync")
+    if not last:
+        return True
+    try:
+        previous = datetime.fromisoformat(last)
+    except ValueError:
+        return True
+    return (_now() - previous).total_seconds() >= 1800
+
+
+def _sync_mailbox(con: sqlite3.Connection) -> None:
+    try:
+        import mailbox as mailbox_engine
+        if not mailbox_engine.settings()["configured"]:
+            return
+        mailbox_engine.sync(con)
+        _set_kv(con, "mailbox_last_sync", _now().isoformat())
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
 # Background scheduler
 # ---------------------------------------------------------------------------
 _scheduler_started = False
@@ -403,6 +465,10 @@ def start_scheduler(get_connection, hour: int = 10, poll_seconds: int = 900) -> 
                     due = local.hour >= hour and not ran_today(con, "daily")
                     if due:
                         run(con, reason="daily")
+                    if _discovery_due(con, local):
+                        _run_discovery(con)
+                    if _mailbox_due(con, local):
+                        _sync_mailbox(con)
                 finally:
                     con.close()
             except Exception:

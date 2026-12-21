@@ -34,6 +34,7 @@
       <a href="#outreach">Outreach</a>
       <a href="#letters">Cover letters</a>
       <a href="#interviews">Interviews</a>
+      <a href="#desk">AI desk</a>
       <a href="#projects">Projects</a>
       <a href="#roadmap">Roadmap</a>
       <a href="#skills">Skills</a>
@@ -352,9 +353,53 @@
       </div>
     </section>
 
+
+    <section id="desk" class="content-section section-wrap desk-section">
+      <div class="section-heading">
+        <div><div class="section-index">08 / AI DESK</div><h2>Leads, replies and an <em>assistant</em></h2><p>It finds the addresses employers actually publish, watches your inbox read-only for what came back, and answers your questions from those records — never from guesswork.</p></div>
+        <div class="resume-source-badge"><span>ASSISTANT ENGINE</span><b id="deskEngine">Checking…</b><small id="deskEngineNote">Grounded in your own rows</small></div>
+      </div>
+
+      <div class="desk-grid">
+        <div class="assistant-panel glass">
+          <div class="panel-title"><div><span>ASK ANYTHING</span><h3>Your hiring desk, in plain English</h3></div><span class="compose-count" id="deskTotals"></span></div>
+          <div class="assistant-log" id="assistantLog">
+            <div class="assistant-msg bot"><b>AI desk</b><p>Ask me what you sent, who replied and what they said, which addresses were found, who is in tomorrow's batch, or what to do today. Every answer lists the rows it came from.</p></div>
+          </div>
+          <div class="assistant-chips" id="assistantChips"></div>
+          <form class="assistant-form" id="assistantForm">
+            <input id="assistantAsk" type="text" placeholder="e.g. Did anyone reply? What did they say?" autocomplete="off" maxlength="2000">
+            <button class="btn btn-primary" type="submit" id="assistantSend">Ask</button>
+          </form>
+          <p class="kind-help" id="assistantNote">Built-in engine: deterministic answers from your records. Add GEMINI_API_KEY or OPENAI_API_KEY for free-form answers.</p>
+        </div>
+
+        <div class="desk-side">
+          <div class="leads-panel glass">
+            <div class="panel-title"><div><span>LEADS</span><h3>Published recruiter addresses</h3></div><small id="leadCounts">Loading…</small></div>
+            <p class="kind-help" id="leadPolicy"></p>
+            <div class="desk-actions">
+              <button class="btn btn-primary btn-small" id="discoverLeads" type="button">Find addresses</button>
+              <button class="btn btn-secondary btn-small" id="discoverLeadsPages" type="button">Include career pages</button>
+            </div>
+            <div class="lead-list" id="leadList"><p class="insight-empty">No leads yet — run discovery to read the postings.</p></div>
+          </div>
+
+          <div class="replies-panel glass">
+            <div class="panel-title"><div><span>REPLIES</span><h3>What came back</h3></div><small id="replyCounts">Loading…</small></div>
+            <div class="desk-actions">
+              <button class="btn btn-primary btn-small" id="syncMailbox" type="button">Sync inbox</button>
+              <span class="kind-help" id="mailboxMode"></span>
+            </div>
+            <div class="reply-list" id="replyList"><p class="insight-empty">No replies yet. Sync reads your inbox read-only over IMAP.</p></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="projects" class="content-section section-wrap">
       <div class="section-heading">
-        <div><div class="section-index">08 / BUILD</div><h2>Enterprise project <em>lab</em></h2><p>Sixteen interview-ready blueprints from fundamentals to production architecture.</p></div>
+        <div><div class="section-index">09 / BUILD</div><h2>Enterprise project <em>lab</em></h2><p>Sixteen interview-ready blueprints from fundamentals to production architecture.</p></div>
         <div class="project-legend"><span><i class="dot basic"></i> Foundation</span><span><i class="dot intermediate"></i> Intermediate</span><span><i class="dot advanced"></i> Advanced</span></div>
       </div>
       <div class="project-grid" id="projectGrid"><div class="project-card skeleton-card"></div><div class="project-card skeleton-card"></div></div>
@@ -367,7 +412,7 @@
 
     <section id="roadmap" class="content-section section-wrap">
       <div class="section-heading">
-        <div><div class="section-index">09 / TRANSITION</div><h2>Data Analyst <em>roadmap</em></h2><p>A complete domain-change path from BPO operations experience to evidence-backed analytics work.</p></div>
+        <div><div class="section-index">10 / TRANSITION</div><h2>Data Analyst <em>roadmap</em></h2><p>A complete domain-change path from BPO operations experience to evidence-backed analytics work.</p></div>
         <div class="roadmap-progress"><div><strong id="roadmapPercent">0%</strong><small id="roadmapCount">0 of 0 complete</small></div><span><i id="roadmapBar"></i></span></div>
       </div>
       <div class="roadmap-priority glass"><b>YOUR TRANSFERABLE ADVANTAGE</b><p>Use your operations, SLA, AHT, WFM and stakeholder experience as business context—but prove the domain change with SQL, Power BI, Excel, Python and portfolio evidence. Do not present BPO process work as the target role.</p></div>
@@ -377,7 +422,7 @@
 
     <section id="skills" class="content-section section-wrap">
       <div class="section-heading">
-        <div><div class="section-index">10 / SHARPEN</div><h2>Skills mastery <em>matrix</em></h2><p>Adjust self-assessments as evidence grows. Changes save immediately.</p></div>
+        <div><div class="section-index">11 / SHARPEN</div><h2>Skills mastery <em>matrix</em></h2><p>Adjust self-assessments as evidence grows. Changes save immediately.</p></div>
         <div class="readiness-ring"><span id="readinessValue">—</span><small>readiness</small></div>
       </div>
       <div class="skill-grid" id="skillGrid"></div>
@@ -385,7 +430,7 @@
 
     <section id="interview" class="content-section section-wrap split-section">
       <div class="interview-panel glass">
-        <div class="section-index">11 / PRACTICE</div>
+        <div class="section-index">12 / PRACTICE</div>
         <h2>Technical interview <em>simulator</em></h2>
         <div class="sim-controls"><select id="interviewCategory"><option value="">All domains</option><option>SQL</option><option>Power BI</option><option>WFM</option><option>Python</option><option>Analytics</option><option>Architecture</option><option>Behavioral</option></select><select id="interviewDifficulty"><option value="">All levels</option><option>Intermediate</option><option>Advanced</option></select></div>
         <div class="question-card" id="questionCard">
@@ -397,7 +442,7 @@
       </div>
 
       <div id="ats" class="ats-panel glass">
-        <div class="section-index">12 / QUICK CHECK</div>
+        <div class="section-index">13 / QUICK CHECK</div>
         <h2>ATS resume <em>matcher</em></h2>
         <p>Paste a real job description. The score is transparent keyword coverage—not a fake recruiter prediction.</p>
         <label>Target job title<input id="atsTitle" placeholder="e.g. Workforce Management Analyst"></label>

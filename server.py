@@ -42,6 +42,9 @@ import resume_insights as insights
 import outreach as outreach_engine
 import outreach_automation as outreach_auto
 import interviews as interview_engine
+import recruiter_leads as leads_engine
+import mailbox as mailbox_engine
+import assistant as assistant_engine
 
 BASE_DIR = Path(__file__).resolve().parent
 BUILD_ID = "2026.12.21-resume-factory.1"
@@ -1619,6 +1622,178 @@ def interviews_invite(job_id: int, payload: InterviewInviteRequest):
     draft["recruiter"] = contact
     draft["slots"] = options
     return draft
+
+
+
+# ---------------------------------------------------------------------------
+# AI desk: recruiter lead discovery, reply sync and the grounded assistant
+# ---------------------------------------------------------------------------
+def _desk_connection() -> sqlite3.Connection:
+    con = connect()
+    leads_engine.ensure_schema(con)
+    mailbox_engine.ensure_schema(con)
+    return con
+
+
+@app.get("/api/leads")
+def leads_list(status: str = "", limit: int = Query(60, ge=1, le=300)):
+    con = _desk_connection()
+    try:
+        items = leads_engine.listing(con, status=status, limit=limit)
+        counts = leads_engine.summary(con)
+    finally:
+        con.close()
+    return {
+        "items": items,
+        "count": len(items),
+        "counts": counts,
+        "policy": ("Only addresses a posting or an employer page publishes are stored. Every lead keeps the "
+                   "sentence and URL it came from, and one address is emailed once, ever."),
+    }
+
+
+class LeadDiscoverRequest(BaseModel):
+    limit_jobs: int = Field(default=25, ge=1, le=80)
+    fetch_pages: bool = True
+    auto_approve: bool = True
+    min_score: int = Field(default=60, ge=0, le=100)
+
+
+@app.post("/api/leads/discover")
+def leads_discover(payload: LeadDiscoverRequest):
+    con = _desk_connection()
+    try:
+        result = leads_engine.run(con, limit_jobs=payload.limit_jobs, fetch_pages=payload.fetch_pages,
+                                  auto_approve=payload.auto_approve, min_score=payload.min_score)
+        result["counts"] = leads_engine.summary(con)
+    finally:
+        con.close()
+    return result
+
+
+class LeadDecisionRequest(BaseModel):
+    approved: bool = True
+    reason: str = Field(default="", max_length=300)
+
+
+@app.post("/api/leads/{lead_id}")
+def leads_decide(lead_id: int, payload: LeadDecisionRequest):
+    con = _desk_connection()
+    try:
+        try:
+            record = leads_engine.approve(con, lead_id, payload.approved, payload.reason)
+        except ValueError as error:
+            raise HTTPException(404, str(error)) from error
+        counts = leads_engine.summary(con)
+    finally:
+        con.close()
+    return {"lead": record, "counts": counts}
+
+
+@app.get("/api/replies")
+def replies_list(limit: int = Query(40, ge=1, le=200), category: str = "", needs_reply: bool = False):
+    con = _desk_connection()
+    try:
+        items = mailbox_engine.listing(con, limit=limit, category=category, needs_reply=needs_reply)
+        counts = mailbox_engine.summary(con)
+        settings = mailbox_engine.settings()
+    finally:
+        con.close()
+    return {
+        "items": items,
+        "count": len(items),
+        "counts": counts,
+        "settings": settings,
+        "categories": mailbox_engine.CATEGORIES,
+        "note": ("Mailbox sync is read-only: IMAP with BODY.PEEK, nothing is marked read, moved or deleted. "
+                 "A reply pauses the follow-up for that posting."),
+    }
+
+
+class MailboxSyncRequest(BaseModel):
+    days: int = Field(default=21, ge=1, le=60)
+
+
+@app.post("/api/mailbox/sync")
+def mailbox_sync(payload: MailboxSyncRequest):
+    con = _desk_connection()
+    try:
+        result = mailbox_engine.sync(con, days=payload.days)
+    finally:
+        con.close()
+    return result
+
+
+@app.post("/api/replies/{reply_id}/handled")
+def replies_handled(reply_id: int, handled: bool = True):
+    con = _desk_connection()
+    try:
+        try:
+            record = mailbox_engine.mark_handled(con, reply_id, handled)
+        except ValueError as error:
+            raise HTTPException(404, str(error)) from error
+        counts = mailbox_engine.summary(con)
+    finally:
+        con.close()
+    return {"reply": record, "counts": counts}
+
+
+@app.post("/api/replies/{reply_id}/draft")
+def replies_draft(reply_id: int):
+    con = _desk_connection()
+    try:
+        row = con.execute("SELECT * FROM email_replies WHERE id=?", (reply_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Reply not found")
+        job = one("SELECT * FROM live_scraped_jobs WHERE id=?", (row["job_id"],)) if row["job_id"] else None
+        try:
+            draft = mailbox_engine.reply_draft(con, reply_id, job=job)
+        except ValueError as error:
+            raise HTTPException(404, str(error)) from error
+    finally:
+        con.close()
+    draft["job"] = {"id": (job or {}).get("id"), "title": (job or {}).get("title"),
+                    "company": (job or {}).get("company")}
+    return draft
+
+
+class AssistantRequest(BaseModel):
+    question: str = Field(default="", max_length=2000)
+    use_llm: bool = True
+
+
+@app.post("/api/assistant")
+def assistant_ask(payload: AssistantRequest):
+    """Answer a question from your own records — never from thin air."""
+    con = _desk_connection()
+    try:
+        result = assistant_engine.answer(con, payload.question, use_llm=payload.use_llm)
+    finally:
+        con.close()
+    return result
+
+
+@app.get("/api/assistant")
+def assistant_status():
+    con = _desk_connection()
+    try:
+        return assistant_engine.status(con)
+    finally:
+        con.close()
+
+
+@app.get("/api/desk")
+def desk_summary():
+    """One call for the AI desk tab: leads, replies, assistant state."""
+    con = _desk_connection()
+    try:
+        return {
+            "leads": {"counts": leads_engine.summary(con)},
+            "replies": {"counts": mailbox_engine.summary(con), "settings": mailbox_engine.settings()},
+            "assistant": assistant_engine.status(con),
+        }
+    finally:
+        con.close()
 
 
 @app.get("/api/insights/funnel")
