@@ -8,13 +8,14 @@ import json
 import os
 import re
 import sqlite3
+import zipfile
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, HttpUrl
@@ -22,6 +23,7 @@ from pydantic import BaseModel, Field, HttpUrl
 from init_db import DB_PATH, init_db
 from scanner import SCAN_LOCK, run_full_scan
 from resume_engine import CONTACT, analyze_job, build_docx, build_pdf, safe_filename, template_style
+from resume_render import cover_letter_text
 from resume_factory import (
     DEFAULT_TEMPLATE,
     TEMPLATE_KEYS,
@@ -38,6 +40,8 @@ from resume_design import LAYOUTS, choose_layout, build_design_payload
 import resume_stack as stack_store
 import resume_insights as insights
 import outreach as outreach_engine
+import outreach_automation as outreach_auto
+import interviews as interview_engine
 
 BASE_DIR = Path(__file__).resolve().parent
 BUILD_ID = "2026.12.21-resume-factory.1"
@@ -183,6 +187,11 @@ async def lifespan(app: FastAPI):
             due = True
     if due:
         asyncio.create_task(run_full_scan())
+    if os.getenv("OUTREACH_SCHEDULER", "1") == "1":
+        try:
+            outreach_auto.start_scheduler(connect)
+        except Exception:
+            pass
     yield
     task.cancel()
 
@@ -858,7 +867,7 @@ def resume_factory_download(payload: FactoryDownloadRequest):
 
     if wants_cover_letter:
         available = result.get("cover_letter") or {}
-        meta = available.get("pdf") or available.get("txt")
+        meta = (available.get(payload.file_format) or available.get("pdf") or available.get("txt"))
         if not meta:
             raise HTTPException(422, "No cover letter was generated for this record.")
         con = connect()
@@ -867,8 +876,11 @@ def resume_factory_download(payload: FactoryDownloadRequest):
             stack_store.record(con, result, "pdf" if "pdf" in available else "txt", kind="cover_letter")
         finally:
             con.close()
+        media = {"pdf": "application/pdf",
+                 "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                 "txt": "text/plain; charset=utf-8"}.get(payload.file_format, "application/octet-stream")
         return StreamingResponse(
-            io.BytesIO(meta["content"]), media_type="application/pdf",
+            io.BytesIO(meta["content"]), media_type=media,
             headers={"Content-Disposition": f'attachment; filename="{meta["filename"]}"',
                      "Cache-Control": "no-store"},
         )
@@ -1270,6 +1282,343 @@ def outreach_log(limit: int = Query(50, ge=1, le=300)):
         "note": ("Sending is always a deliberate act: the app never emails anyone in the background. Every "
                  "message is logged with its recipient so a follow-up never goes to the wrong person."),
     }
+
+
+
+# ---------------------------------------------------------------------------
+# Daily outreach automation: capped queue, dry runs, run reports
+# ---------------------------------------------------------------------------
+def _auto_connection() -> sqlite3.Connection:
+    con = connect()
+    outreach_auto.ensure_schema(con)
+    return con
+
+
+@app.get("/api/outreach/automation")
+def outreach_automation_status():
+    """What the next automatic batch would do, and why."""
+    con = _auto_connection()
+    try:
+        payload = outreach_auto.status(con)
+        payload["runs"] = outreach_auto.report(con, limit=10)
+    finally:
+        con.close()
+    return payload
+
+
+class AutomationSettingsRequest(BaseModel):
+    auto_enabled: bool | None = None
+    daily_cap: int | None = Field(default=None, ge=1, le=40)
+    window_start: str | None = Field(default=None, max_length=5)
+    window_end: str | None = Field(default=None, max_length=5)
+    gap_seconds: int | None = Field(default=None, ge=0, le=900)
+    min_score: int | None = Field(default=None, ge=0, le=100)
+    skip_blocked: bool | None = None
+    skip_thin: bool | None = None
+
+
+@app.post("/api/outreach/automation")
+def outreach_automation_save(payload: AutomationSettingsRequest):
+    con = _auto_connection()
+    try:
+        saved = outreach_auto.save_settings(con, **payload.model_dump(exclude_none=True))
+        status = outreach_auto.status(con)
+    finally:
+        con.close()
+    return {"saved": saved, "status": status}
+
+
+class AutomationRunRequest(BaseModel):
+    dry_run: bool = True
+    limit: int | None = Field(default=None, ge=1, le=40)
+
+
+@app.post("/api/outreach/run-daily")
+def outreach_run_daily(payload: AutomationRunRequest):
+    """Run today's batch now. Dry run by default so a click never sends by accident."""
+    con = _auto_connection()
+    try:
+        if payload.dry_run:
+            result = outreach_auto.run(con, reason="manual-dry", dry_run=True, limit=payload.limit,
+                                       settings_override={"auto_enabled": True})
+        else:
+            result = outreach_auto.run(con, reason="manual", dry_run=False, limit=payload.limit,
+                                       settings_override={"auto_enabled": True, "gap_seconds": 0})
+        result["status"] = outreach_auto.status(con)
+    finally:
+        con.close()
+    return result
+
+
+@app.get("/api/outreach/report")
+def outreach_report(limit: int = Query(14, ge=1, le=60)):
+    con = _auto_connection()
+    try:
+        return {"runs": outreach_auto.report(con, limit=limit), "status": outreach_auto.status(con)}
+    finally:
+        con.close()
+
+
+# ---------------------------------------------------------------------------
+# Cover letters: one per live posting, previewable and downloadable
+# ---------------------------------------------------------------------------
+def _cover_letter_for(job: dict) -> dict:
+    design = _job_design_payload(job)
+    text = cover_letter_text(design)
+    stem = "_".join(part for part in (
+        "Soumyadip_Sarkar",
+        re.sub(r"[^A-Za-z0-9]+", "_", job.get("company") or "").strip("_"),
+        re.sub(r"[^A-Za-z0-9]+", "_", job.get("title") or "").strip("_"),
+    ) if part)
+    return {
+        "job_id": job["id"], "title": job.get("title"), "company": job.get("company"),
+        "location": job.get("location"), "url": job.get("url"), "source": job.get("source"),
+        "layout": design["layout_key"], "layout_label": design["template_label"],
+        "family": design["family"], "family_label": design["family_label"],
+        "text": text, "words": len(text.split()),
+        "filename": f"{stem}_Cover_Letter",
+        "knockout": design.get("knockout"),
+        "readiness": design["analysis"].get("score"),
+    }
+
+
+@app.get("/api/cover-letters")
+def cover_letters(limit: int = Query(12, ge=1, le=30), location_group: str = "preferred"):
+    """Every live posting's cover letter, ready to read before you download it."""
+    jobs = factory_jobs(location_group=location_group, limit=limit)
+    items = []
+    for job in jobs:
+        try:
+            items.append(_cover_letter_for(job))
+        except Exception as error:  # a thin record is reported, never faked
+            items.append({"job_id": job["id"], "title": job.get("title"), "company": job.get("company"),
+                          "error": str(error)[:160]})
+    return {
+        "items": items,
+        "count": len(items),
+        "note": ("Each letter is written from the same evidence as the resume and the posting's own "
+                 "requirements. Nothing is copied between jobs: the family paragraph, the proof points and "
+                 "the gap line all change with the posting."),
+    }
+
+
+@app.get("/api/cover-letters/{job_id}/text")
+def cover_letter_text_file(job_id: int):
+    """The plain-text version of one cover letter, for pasting into a portal field."""
+    job = factory_job(job_id)
+    design = _job_design_payload(job)
+    text = cover_letter_text(design)
+    stem = "_".join(part for part in (
+        "Soumyadip_Sarkar",
+        re.sub(r"[^A-Za-z0-9]+", "_", job.get("company") or "").strip("_"),
+        re.sub(r"[^A-Za-z0-9]+", "_", job.get("title") or "").strip("_"),
+    ) if part)
+    return Response(
+        content=text, media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{stem}_Cover_Letter.txt"',
+                 "Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/cover-letters/bundle")
+def cover_letter_bundle(payload: FactoryBundleRequest):
+    """ZIP of cover letters (PDF + DOCX + TXT) for the selected or current live jobs."""
+    if payload.job_ids:
+        wanted = payload.job_ids[:payload.limit or len(payload.job_ids)]
+        placeholders = ",".join("?" for _ in wanted)
+        jobs = rows(f"""SELECT * FROM live_scraped_jobs WHERE id IN ({placeholders})
+                        AND is_active=1 AND excluded_reason IS NULL""", tuple(wanted))
+    else:
+        jobs = factory_jobs(location_group=payload.location_group, role=payload.role, limit=payload.limit)
+    if not jobs:
+        raise HTTPException(404, "No live jobs matched that selection. Refresh the radar and try again.")
+    buffer = io.BytesIO()
+    index = ["job,company,layout,family,words,filename"]
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for job in jobs:
+            try:
+                result = build_job_files(job, formats=("pdf",), template="auto", cover_letter=True)
+            except FactoryError as error:
+                index.append(f'"{job.get("title","")}","{job.get("company","")}","","","","skipped: {error}"')
+                continue
+            for fmt, meta in (result.get("cover_letter") or {}).items():
+                archive.writestr(meta["filename"], meta["content"])
+            index.append(f'"{job.get("title","")}","{job.get("company","")}","{result["template"]}",'
+                         f'"{result["family"]}","{len(result["cover_letter"]["txt"]["content"].decode().split())}",'
+                         f'"{result["cover_letter"]["txt"]["filename"]}"')
+        archive.writestr("cover-letters.csv", "\n".join(index))
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return StreamingResponse(
+        io.BytesIO(buffer.getvalue()), media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="SAM_Cover_Letters_{stamp}_{len(jobs)}jobs.zip"',
+                 "Cache-Control": "no-store"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Interview arranging
+# ---------------------------------------------------------------------------
+def _interview_connection() -> sqlite3.Connection:
+    con = connect()
+    interview_engine.ensure_schema(con)
+    return con
+
+
+def _interview_job_context(job_id: int) -> tuple[dict, dict, dict]:
+    job = factory_job(job_id)
+    design = _job_design_payload(job)
+    contact = {}
+    con = connect()
+    try:
+        contact = outreach_engine.contact_for(con, job_id) or {}
+    finally:
+        con.close()
+    return job, design, contact
+
+
+@app.get("/api/interviews")
+def interviews_list(limit: int = Query(60, ge=1, le=200)):
+    con = _interview_connection()
+    try:
+        data = interview_engine.listing(con, limit=limit)
+    finally:
+        con.close()
+    return data
+
+
+@app.get("/api/interviews/slots")
+def interviews_slots(count: int = Query(3, ge=1, le=9)):
+    return {"slots": interview_engine.slots(count=count),
+            "timezone": "Asia/Kolkata",
+            "note": "Business-day slots at 10:30, 14:30 and 16:30 IST. Move them before you send."}
+
+
+class InterviewCreateRequest(BaseModel):
+    job_id: int | None = Field(default=None, ge=1)
+    title: str = Field(default="", max_length=160)
+    company: str = Field(default="", max_length=160)
+    scheduled_for: str = Field(max_length=40)
+    mode: str = Field(default="Video call", max_length=40)
+    meeting_link: str = Field(default="", max_length=400)
+    interviewer: str = Field(default="", max_length=160)
+    recruiter_name: str = Field(default="", max_length=120)
+    recruiter_email: str = Field(default="", max_length=200)
+    status: str = Field(default="Proposed", max_length=20)
+    notes: str = Field(default="", max_length=600)
+
+
+@app.post("/api/interviews", status_code=201)
+def interviews_create(payload: InterviewCreateRequest):
+    data = payload.model_dump()
+    if data.get("job_id"):
+        job = one("SELECT * FROM live_scraped_jobs WHERE id=?", (data["job_id"],))
+        if job:
+            data["title"] = data["title"] or (job.get("title") or "")
+            data["company"] = data["company"] or (job.get("company") or "")
+    if not data.get("title"):
+        raise HTTPException(422, "Give the interview a role title so it is recognisable later.")
+    con = _interview_connection()
+    try:
+        record = interview_engine.create(con, **data)
+        if data.get("job_id"):
+            try:
+                _mark_applied(con, one("SELECT * FROM live_scraped_jobs WHERE id=?", (data["job_id"],)) or {},
+                              7)
+            except Exception:
+                pass
+    finally:
+        con.close()
+    return record
+
+
+class InterviewUpdateRequest(BaseModel):
+    scheduled_for: str | None = Field(default=None, max_length=40)
+    mode: str | None = Field(default=None, max_length=40)
+    meeting_link: str | None = Field(default=None, max_length=400)
+    interviewer: str | None = Field(default=None, max_length=160)
+    status: str | None = Field(default=None, max_length=20)
+    notes: str | None = Field(default=None, max_length=600)
+    title: str | None = Field(default=None, max_length=160)
+    company: str | None = Field(default=None, max_length=160)
+
+
+@app.patch("/api/interviews/{interview_id}")
+def interviews_update(interview_id: int, payload: InterviewUpdateRequest):
+    con = _interview_connection()
+    try:
+        try:
+            record = interview_engine.update(con, interview_id, **payload.model_dump(exclude_none=True))
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+    finally:
+        con.close()
+    if not record:
+        raise HTTPException(404, "Interview not found")
+    return record
+
+
+@app.delete("/api/interviews/{interview_id}")
+def interviews_delete(interview_id: int):
+    con = _interview_connection()
+    try:
+        removed = interview_engine.delete(con, interview_id)
+    finally:
+        con.close()
+    if not removed:
+        raise HTTPException(404, "Interview not found")
+    return {"deleted": True}
+
+
+@app.get("/api/interviews/{interview_id}/ics")
+def interviews_ics(interview_id: int):
+    con = _interview_connection()
+    try:
+        record = interview_engine.get(con, interview_id)
+    finally:
+        con.close()
+    if not record:
+        raise HTTPException(404, "Interview not found")
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{record.get('company') or 'Interview'}_{record.get('title') or 'Round'}").strip("_.")
+    return Response(
+        content=interview_engine.ics(record), media_type="text/calendar",
+        headers={"Content-Disposition": f'attachment; filename="{stem}.ics"', "Cache-Control": "no-store"},
+    )
+
+
+class ReplyParseRequest(BaseModel):
+    text: str = Field(default="", max_length=8000)
+
+
+@app.post("/api/interviews/parse-reply")
+def interviews_parse_reply(payload: ReplyParseRequest):
+    """Turn a pasted recruiter reply into concrete slots."""
+    return interview_engine.parse_reply(payload.text)
+
+
+class InterviewInviteRequest(BaseModel):
+    interview_id: int | None = Field(default=None, ge=1)
+    proposed: int = Field(default=3, ge=1, le=5)
+    mode: str = Field(default="Video call", max_length=40)
+
+
+@app.post("/api/jobs/{job_id}/interview-invite")
+def interviews_invite(job_id: int, payload: InterviewInviteRequest):
+    """Draft the confirmation/availability email for one posting."""
+    job, design, contact = _interview_job_context(job_id)
+    interview = None
+    if payload.interview_id:
+        con = _interview_connection()
+        try:
+            interview = interview_engine.get(con, payload.interview_id)
+        finally:
+            con.close()
+    options = interview_engine.slots(count=payload.proposed)
+    draft = interview_engine.reply_draft(job, design, contact, interview, options, payload.mode)
+    draft["links"] = outreach_engine.compose_links(draft)
+    draft["job"] = {"id": job["id"], "title": job.get("title"), "company": job.get("company")}
+    draft["recruiter"] = contact
+    draft["slots"] = options
+    return draft
 
 
 @app.get("/api/insights/funnel")

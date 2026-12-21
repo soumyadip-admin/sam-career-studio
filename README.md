@@ -23,6 +23,9 @@ A responsive, source-aware career command center for **Soumyadip Sarkar (Sam)**.
 - **Resume Factory — one ATS resume per live radar job:** every current shortlist record gets its own tailored DOCX/PDF built from the same verified profile, **a layout auto-chosen from the posting's role family** (four designs, not one fixed template), a **summary composed per JD**, a matching engine that reorders only supported evidence, portfolio projects ranked to that posting, an automatic one-page compaction ladder, and a parser audit of every generated file.
 - **Knockout pre-check, cover letters and follow-through:** every card shows PASS/RISK/BLOCKED for the screening questions that actually reject people before a human reads the resume; each job also gets a JD-grounded cover letter; every generated file is fingerprinted in a **Resume Stack**; and the pipeline gains a **follow-up queue**, funnel analytics, JD→roadmap gap loop, repost detection and per-job interview prep + referral notes.
 - **Recruiter outreach — emails written, reviewed and sent from your own Gmail:** every live posting can produce an application email, a referral request, a recruiter introduction or a follow-up, written from the same evidence as the resume and sent via SMTP (Gmail App Password) with the tailored PDFs attached. When SMTP is not configured the app saves the draft and opens Gmail prefilled, so it never silently fails.
+- **Daily outreach automation:** a capped, deduplicated batch of recruiter emails per working day (default 20), each with the tailored resume and cover letter attached, sent from your own Gmail, logged, with the pipeline marked Applied and a follow-up scheduled. A dry run, a pause switch and a per-run report are built in.
+- **Interview arranging:** paste the recruiter's reply, pick a slot, and get a confirmation email plus an `.ics` calendar invite and a tracker entry with the posting's prep sheet attached.
+- **Cover letters tab:** one letter per live posting, readable in place, downloadable as PDF/DOCX/TXT or as a ZIP of all of them.
 - **Skills sliders, interview simulator, CSV export and JD-specific ATS-style analysis** with an analysis fingerprint, scoring version, weighted breakdown and truth-safe evidence guidance.
 - Responsive layouts tested at desktop and 390px mobile widths.
 
@@ -67,6 +70,11 @@ Honesty rules that the factory inherits and the tests enforce:
 | `GET /api/outreach/draft` | Email draft for one posting (`job_id`, `kind`, recruiter name/email, attachment flags) plus a prefilled Gmail link |
 | `POST /api/outreach/send` | Send via SMTP (attaching resume + cover letter), save a draft, or hand back the Gmail link — and log it |
 | `GET /api/outreach/log` · `POST /api/jobs/{id}/recruiter` | Send history with recipients, and the recruiter contact remembered per posting |
+| `GET/POST /api/outreach/automation` · `GET /api/outreach/report` | Daily automation settings, queue and run reports |
+| `POST /api/outreach/run-daily` | Run today's batch (dry run by default) |
+| `GET /api/cover-letters` · `GET /api/cover-letters/{id}/text` · `POST /api/cover-letters/bundle` | Every posting's letter, its text version, and a ZIP of all of them |
+| `GET/POST /api/interviews` · `PATCH/DELETE /api/interviews/{id}` · `GET /api/interviews/{id}/ics` | Interview tracker and calendar invites |
+| `POST /api/interviews/parse-reply` · `POST /api/jobs/{id}/interview-invite` | Turn a pasted reply into slots, and draft the confirmation email |
 
 ## Recruiter outreach (email)
 
@@ -87,6 +95,43 @@ Enable direct sending:
 3. Restart. The header badge switches from `Gmail link mode` to `Direct sending ready`.
 
 The app never guesses a recruiter's address: you paste it, it is remembered per posting, and the address appears in every log row.
+
+## Daily outreach automation (20 emails a day)
+
+The Outreach tab can run the batch itself. What it will and will not do:
+
+| Rule | Why |
+|---|---|
+| Only postings with a **recruiter address you saved** enter the queue | The app never guesses, scrapes or buys an address |
+| **One email per posting, ever** | A second attempt needs a manual press; no accidental duplicates |
+| **Hard daily cap** (default 20), counted from the send log | "20 a day" is enforced, not remembered |
+| Sending window 09:30–19:00 IST, 2-minute randomised gaps | 20 messages in 40 seconds is spam behaviour |
+| BLOCKED knockout gate or a thin JD → skipped, with the reason | A generic email is worse than none |
+| Every run writes a report row; the scheduler runs once per day | You can see exactly what went out and why |
+| Pause switch in the UI, and `OUTREACH_SCHEDULER=0` | You stay in control |
+
+Configure it in the Outreach tab: cap, window, gap, minimum match, on/off. **Preview today's batch** is a
+dry run — it lists what would go, with subjects, and sends nothing.
+
+## Interviews
+
+The **Interviews** tab arranges the round rather than claiming to:
+
+1. Paste the recruiter's reply — the date and time in it are extracted (three business-day slots are also
+   suggested if the reply is vague).
+2. Choose a slot, the mode and a meeting link; the round is stored as *Proposed* or *Confirmed* by you.
+3. The app drafts the confirmation email, generates an `.ics` calendar invite (Gmail, Outlook, Apple
+   Calendar) and links the round to the posting's interview prep sheet.
+
+Nothing describes a slot as confirmed by the recruiter until you confirm it, and the app never invents a
+meeting link.
+
+## Cover letters
+
+The **Cover letters** tab gives every live posting its own letter: read it in full, then download PDF, DOCX
+or TXT, copy it into a portal field, or jump straight to emailing it. `Download every letter (ZIP)` bundles
+all of them with an index CSV. Each letter is rebuilt from that posting's requirements, so no two are the
+same document.
 
 ## Data-integrity policy
 

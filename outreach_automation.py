@@ -1,0 +1,413 @@
+"""Daily outreach automation: a capped, deduplicated queue of recruiter emails.
+
+The point of this module is to make "send 20 a day" safe to run unattended:
+
+* only postings that have a **recruiter address the user typed** are ever used —
+  the app never guesses or harvests an address;
+* one email per posting, ever (a resend needs a manual press);
+* a hard daily cap (default 20) enforced from the send log, not from memory;
+* a sending window (default 09:30–19:00 IST) and a randomised gap between sends;
+* BLOCKED knockout gates are skipped with the reason recorded, and thin JDs are
+  skipped too — a generic email is worse than no email;
+* every run writes a report row, and a run never happens twice in a day.
+
+`run()` is the only place that sends. It is called by the manual button, by the
+API, or by the background scheduler in `start_scheduler()`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import sqlite3
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+import outreach as outreach_engine
+from resume_factory import FactoryError, build_job_files, job_jd_text, knockout_check, knockout_summary
+from resume_engine import analyze_job
+
+DAILY_CAP = 20
+WINDOW_START = "09:30"
+WINDOW_END = "19:00"
+MIN_GAP_SECONDS = 75
+MAX_GAP_SECONDS = 240
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS outreach_automation (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+CREATE TABLE IF NOT EXISTS outreach_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_on TEXT,
+    reason TEXT,
+    started_at TEXT,
+    finished_at TEXT,
+    attempted INTEGER DEFAULT 0,
+    sent INTEGER DEFAULT 0,
+    skipped INTEGER DEFAULT 0,
+    failed INTEGER DEFAULT 0,
+    report TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_outreach_runs_day ON outreach_runs(run_on);
+"""
+
+DEFAULT_SETTINGS = {
+    "auto_enabled": "1",
+    "daily_cap": str(DAILY_CAP),
+    "window_start": WINDOW_START,
+    "window_end": WINDOW_END,
+    "gap_seconds": "120",
+    "min_score": "55",
+    "skip_blocked": "1",
+    "skip_thin": "1",
+}
+
+
+def ensure_schema(con: sqlite3.Connection) -> None:
+    con.row_factory = sqlite3.Row
+    con.executescript(SCHEMA)
+    con.commit()
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _ist(moment: datetime | None = None) -> datetime:
+    return (moment or _now()).astimezone(timezone(timedelta(hours=5, minutes=30)))
+
+
+def settings(con: sqlite3.Connection) -> dict:
+    ensure_schema(con)
+    stored = {row["key"]: row["value"] for row in con.execute("SELECT key,value FROM outreach_automation")}
+    merged = {**DEFAULT_SETTINGS, **stored}
+    return {
+        "auto_enabled": merged["auto_enabled"] == "1",
+        "daily_cap": int(merged["daily_cap"] or DAILY_CAP),
+        "window_start": merged["window_start"],
+        "window_end": merged["window_end"],
+        "gap_seconds": int(merged["gap_seconds"] or 0),
+        "min_score": int(merged["min_score"] or 0),
+        "skip_blocked": merged["skip_blocked"] == "1",
+        "skip_thin": merged["skip_thin"] == "1",
+    }
+
+
+def save_settings(con: sqlite3.Connection, **updates) -> dict:
+    ensure_schema(con)
+    allowed = set(DEFAULT_SETTINGS)
+    for key, value in updates.items():
+        if key not in allowed or value is None:
+            continue
+        if isinstance(value, bool):
+            value = "1" if value else "0"
+        con.execute("""INSERT INTO outreach_automation(key,value) VALUES(?,?)
+                       ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+                    (key, str(value)))
+    con.commit()
+    return settings(con)
+
+
+def sent_today(con: sqlite3.Connection) -> int:
+    outreach_engine.ensure_schema(con)
+    day = _ist().date().isoformat()
+    row = con.execute("""SELECT COUNT(*) FROM outreach_emails
+                         WHERE status='sent' AND substr(COALESCE(sent_at, created_at), 1, 10)=?""",
+                      (day,)).fetchone()
+    return int(row[0] or 0)
+
+
+def already_emailed(con: sqlite3.Connection) -> set[int]:
+    outreach_engine.ensure_schema(con)
+    return {int(row[0]) for row in con.execute(
+        "SELECT DISTINCT job_id FROM outreach_emails WHERE status='sent' AND job_id IS NOT NULL")}
+
+
+def candidates(con: sqlite3.Connection, limit: int = 20, min_score: int = 0) -> list[dict]:
+    """Live postings with a saved recruiter address, deduplicated and ranked."""
+    con.row_factory = sqlite3.Row
+    done = already_emailed(con)
+    rows = con.execute("""
+        SELECT j.*, c.name AS recruiter_name, c.email AS recruiter_email, c.role AS recruiter_role
+        FROM live_scraped_jobs j
+        JOIN recruiter_contacts c ON c.job_id = j.id
+        WHERE j.is_active=1 AND j.excluded_reason IS NULL
+          AND TRIM(COALESCE(c.email,'')) <> ''
+        ORDER BY COALESCE(j.match_score,0) DESC,
+                 COALESCE(j.posted_at, j.source_observed_at, j.last_seen_at) DESC
+        LIMIT ?""", (max(limit * 4, 40),)).fetchall()
+    queue = []
+    for row in rows:
+        job = dict(row)
+        if job["id"] in done:
+            continue
+        if int(job.get("match_score") or 0) < min_score:
+            continue
+        queue.append(job)
+        if len(queue) >= limit:
+            break
+    return queue
+
+
+def in_window(config: dict, moment: datetime | None = None) -> bool:
+    local = _ist(moment)
+    try:
+        start = datetime.strptime(config["window_start"], "%H:%M").time()
+        end = datetime.strptime(config["window_end"], "%H:%M").time()
+    except ValueError:
+        return True
+    return start <= local.time() <= end
+
+
+def ran_today(con: sqlite3.Connection, reason: str = "daily") -> bool:
+    ensure_schema(con)
+    day = _ist().date().isoformat()
+    row = con.execute("SELECT COUNT(*) FROM outreach_runs WHERE run_on=? AND reason=?",
+                      (day, reason)).fetchone()
+    return bool(row[0])
+
+
+def report(con: sqlite3.Connection, limit: int = 14) -> list[dict]:
+    ensure_schema(con)
+    rows = con.execute("""SELECT * FROM outreach_runs ORDER BY id DESC LIMIT ?""", (limit,)).fetchall()
+    output = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["report"] = json.loads(item.get("report") or "{}")
+        except json.JSONDecodeError:
+            item["report"] = {}
+        output.append(item)
+    return output
+
+
+def run(con: sqlite3.Connection, reason: str = "manual", dry_run: bool = False,
+        limit: int | None = None, settings_override: dict | None = None) -> dict:
+    """Send today's batch. Returns a report; never raises for a single bad posting."""
+    config = {**settings(con), **(settings_override or {})}
+    cap = int(limit or config["daily_cap"])
+    already = sent_today(con)
+    remaining = max(0, cap - already)
+    started = _now().isoformat()
+    attempt = skipped = failed = sent = 0
+    entries: list[dict] = []
+    resume_files: list[tuple[str, bytes, str]] = []
+
+    if not config["auto_enabled"] and reason == "daily":
+        return {"ran": False, "reason": "automation is switched off", "sent": 0, "entries": []}
+    if remaining <= 0:
+        return {"ran": False, "reason": f"daily cap reached ({already}/{cap})", "sent": 0, "entries": []}
+    if not dry_run and not in_window(config):
+        return {"ran": False, "reason": f"outside the sending window ({config['window_start']}–{config['window_end']})",
+                "sent": 0, "entries": []}
+
+    target = outreach_engine.settings()
+    queue = candidates(con, limit=remaining, min_score=config["min_score"])
+    for index, job in enumerate(queue):
+        attempt += 1
+        title = job.get("title") or "Data Analyst"
+        company = job.get("company") or ""
+        entry = {"job_id": job["id"], "title": title, "company": company,
+                 "to": job.get("recruiter_email")}
+        try:
+            jd_text, thin = job_jd_text(job)
+            if thin and config["skip_thin"]:
+                skipped += 1
+                entry["status"] = "skipped"
+                entry["why"] = "captured JD is too thin to tailor an email to"
+                entries.append(entry)
+                continue
+            gates = knockout_summary(knockout_check(job, analyze_job(title, company, jd_text)))
+            entry["gate"] = gates.get("status")
+            if gates.get("status") == "BLOCKED" and config["skip_blocked"]:
+                skipped += 1
+                entry["status"] = "skipped"
+                entry["why"] = gates.get("headline") or "knockout gate is blocked"
+                entries.append(entry)
+                continue
+
+            files = build_job_files(job, formats=("pdf",), template="auto", cover_letter=True)
+            payload = files["analysis"]
+            payload["family"] = files.get("family")
+            payload["knockout"] = gates
+            contact = {"name": job.get("recruiter_name"), "email": job.get("recruiter_email"),
+                       "role": job.get("recruiter_role")}
+            draft = outreach_engine.compose(job, payload, "application", contact,
+                                            attach_resume=True, attach_cover=True)
+            attachments = [(files["files"]["pdf"]["filename"], files["files"]["pdf"]["content"],
+                            "application/pdf")]
+            cover = (files.get("cover_letter") or {}).get("pdf")
+            if cover:
+                attachments.append((cover["filename"], cover["content"], "application/pdf"))
+            entry["subject"] = draft["subject"]
+            entry["attachments"] = [name for name, _c, _m in attachments]
+
+            if dry_run:
+                sent += 1
+                entry["status"] = "would_send"
+                entries.append(entry)
+                continue
+            if not target["configured"]:
+                skipped += 1
+                entry["status"] = "skipped"
+                entry["why"] = "SMTP is not configured on this deployment"
+                entries.append(entry)
+                continue
+
+            receipt = outreach_engine.send_smtp(draft, attachments, target)
+            outreach_engine.log_email(con, job["id"], draft, "sent", "smtp",
+                                      message_id=receipt["message_id"],
+                                      attachments=entry["attachments"])
+            _record_side_effects(con, job, files, attachments)
+            sent += 1
+            entry["status"] = "sent"
+            entry["message_id"] = receipt["message_id"]
+            entries.append(entry)
+            resume_files.append((attachments[0][0], attachments[0][1], "application/pdf"))
+
+            if index < len(queue) - 1 and config["gap_seconds"] > 0:
+                time.sleep(random.randint(int(config["gap_seconds"] * 0.6), int(config["gap_seconds"] * 1.6)))
+        except FactoryError as error:
+            skipped += 1
+            entry["status"] = "skipped"
+            entry["why"] = str(error)[:200]
+            entries.append(entry)
+        except Exception as error:  # noqa: BLE001 - one bad posting must not stop the batch
+            failed += 1
+            entry["status"] = "failed"
+            entry["why"] = str(error)[:200]
+            entries.append(entry)
+            try:
+                outreach_engine.log_email(con, job["id"], {"to": job.get("recruiter_email"),
+                                                           "subject": entry.get("subject", ""),
+                                                           "body": "", "kind": "application"},
+                                          "failed", "smtp", error=str(error)[:300])
+            except Exception:
+                pass
+
+    finished = _now().isoformat()
+    result = {
+        "ran": True,
+        "reason": reason,
+        "dry_run": dry_run,
+        "started_at": started,
+        "finished_at": finished,
+        "cap": cap,
+        "already_today": already,
+        "attempted": attempt,
+        "sent": sent,
+        "skipped": skipped,
+        "failed": failed,
+        "entries": entries,
+        "message": _summary_line(dry_run, sent, skipped, failed, attempt, already, cap),
+    }
+    if not dry_run:
+        ensure_schema(con)
+        con.execute("""INSERT INTO outreach_runs(run_on,reason,started_at,finished_at,attempted,sent,
+                       skipped,failed,report) VALUES(?,?,?,?,?,?,?,?,?)""",
+                    (_ist().date().isoformat(), reason, started, finished, attempt, sent, skipped, failed,
+                     json.dumps({k: result[k] for k in ("entries", "cap", "already_today")})))
+        con.commit()
+    return result
+
+
+def _record_side_effects(con: sqlite3.Connection, job: dict, files: dict,
+                         attachments: list[tuple[str, bytes, str]]) -> None:
+    """Mark the card Applied, schedule the follow-up, fingerprint the files."""
+    import resume_stack as stack_store
+    from server import _mark_applied  # local import avoids a circular import at module load
+
+    try:
+        stack_store.ensure_schema(con)
+        for name, content, _mime in attachments:
+            stack_store.record(con, {"job": job, "template": files["template"], "family": files["family"],
+                                     "analysis": files["analysis"],
+                                     "files": {"pdf": {"content": content, "filename": name}}},
+                               "pdf", kind="email_attachment")
+    except Exception:
+        pass
+    try:
+        _mark_applied(con, job, 7)
+    except Exception:
+        pass
+
+
+def _summary_line(dry_run: bool, sent: int, skipped: int, failed: int, attempted: int,
+                  already: int, cap: int) -> str:
+    if not attempted:
+        return ("Nothing to send: no live posting has a recruiter address saved yet. Add the address on a "
+                "job card (✉ Email → save contact) and it joins tomorrow's batch.")
+    prefix = "Dry run: " if dry_run else ""
+    base = (f"{prefix}{sent} email(s) {'ready' if dry_run else 'sent'}, {skipped} skipped, {failed} failed "
+            f"out of {attempted} considered.")
+    if already + sent >= cap:
+        base += f" Daily cap of {cap} reached."
+    return base
+
+
+def status(con: sqlite3.Connection) -> dict:
+    config = settings(con)
+    sent = sent_today(con)
+    queue = candidates(con, limit=config["daily_cap"], min_score=config["min_score"])
+    delivery = outreach_engine.settings()
+    return {
+        "settings": config,
+        "sent_today": sent,
+        "remaining_today": max(0, config["daily_cap"] - sent),
+        "queue": [{"job_id": job["id"], "title": job.get("title"), "company": job.get("company"),
+                   "score": job.get("match_score"), "to": job.get("recruiter_email"),
+                   "recruiter": job.get("recruiter_name"), "url": job.get("url")}
+                  for job in queue],
+        "queue_size": len(queue),
+        "delivery": delivery["delivery"],
+        "configured": delivery["configured"],
+        "ran_today": ran_today(con, "daily"),
+        "in_window": in_window(config),
+        "window": f"{config['window_start']}–{config['window_end']} IST",
+        "cap": config["daily_cap"],
+        "note": ("The queue only contains postings where you saved a recruiter address. One email per "
+                 "posting ever, capped per day, inside working hours, with a pause switch."),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Background scheduler
+# ---------------------------------------------------------------------------
+_scheduler_started = False
+_scheduler_lock = threading.Lock()
+
+
+def start_scheduler(get_connection, hour: int = 10, poll_seconds: int = 900) -> bool:
+    """Run the daily batch once per day, after `hour` IST, in a daemon thread.
+
+    Safe to call more than once; the second call is a no-op. It is a best-effort
+    scheduler for a single-worker deployment (render.yaml runs --workers 1).
+    """
+    global _scheduler_started
+    with _scheduler_lock:
+        if _scheduler_started:
+            return False
+        _scheduler_started = True
+
+    def loop() -> None:
+        while True:
+            try:
+                con = get_connection()
+                try:
+                    ensure_schema(con)
+                    local = _ist()
+                    due = local.hour >= hour and not ran_today(con, "daily")
+                    if due:
+                        run(con, reason="daily")
+                finally:
+                    con.close()
+            except Exception:
+                pass
+            time.sleep(poll_seconds)
+
+    threading.Thread(target=loop, name="outreach-scheduler", daemon=True).start()
+    return True

@@ -286,6 +286,41 @@ CREATE TABLE IF NOT EXISTS outreach_emails (
 );
 CREATE INDEX IF NOT EXISTS idx_outreach_job ON outreach_emails(job_id);
 CREATE INDEX IF NOT EXISTS idx_outreach_status ON outreach_emails(status);
+CREATE TABLE IF NOT EXISTS outreach_automation (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+CREATE TABLE IF NOT EXISTS outreach_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_on TEXT,
+    reason TEXT,
+    started_at TEXT,
+    finished_at TEXT,
+    attempted INTEGER DEFAULT 0,
+    sent INTEGER DEFAULT 0,
+    skipped INTEGER DEFAULT 0,
+    failed INTEGER DEFAULT 0,
+    report TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_outreach_runs_day ON outreach_runs(run_on);
+CREATE TABLE IF NOT EXISTS interviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER,
+    title TEXT,
+    company TEXT,
+    recruiter_name TEXT,
+    recruiter_email TEXT,
+    scheduled_for TEXT,
+    mode TEXT,
+    meeting_link TEXT,
+    interviewer TEXT,
+    status TEXT,
+    source TEXT,
+    notes TEXT,
+    created_at TEXT,
+    updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_interviews_when ON interviews(scheduled_for);
 CREATE TABLE IF NOT EXISTS recruiter_contacts (
     job_id INTEGER PRIMARY KEY,
     name TEXT,
