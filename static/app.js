@@ -274,10 +274,27 @@ function renderLiveJobs() {
       <h3>${esc(j.title)}</h3><div class="company-name">${esc(j.company || 'Company not supplied')}</div>
       <div class="job-meta"><span>${esc(j.location || 'Location not supplied')}</span><span class="source-chip">${esc(j.source)}</span>${j.employment_type ? `<span>${esc(j.employment_type)}</span>` : ''}${j.salary_text ? `<span class="salary-chip">${esc(j.salary_text)}</span>` : ''}</div>
       <div class="job-freshness"><span>${esc(jobObservedLabel(j))}</span><span>${esc(jobFreshnessLabel(j))}</span></div>
-      <div class="job-actions"><button class="btn btn-secondary add-live" data-id="${j.id}">+ Pipeline</button><button class="btn btn-secondary job-resume" data-id="${j.id}" title="Build an ATS resume for this exact posting">Resume ⤓</button><a class="btn btn-primary" href="${safeUrl(j.url)}" target="_blank" rel="noopener">Apply on portal ↗</a></div>
+      <div class="radar-badges" data-badges="${j.id}"></div>
+      <div class="job-actions"><button class="btn btn-secondary add-live" data-id="${j.id}">+ Pipeline</button><button class="btn btn-secondary job-resume" data-id="${j.id}" title="Build an ATS resume for this exact posting">Resume ⤓</button><button class="btn btn-secondary job-email" data-id="${j.id}" title="Write the recruiter email for this posting">✉ Email</button><a class="btn btn-primary" href="${safeUrl(j.url)}" target="_blank" rel="noopener">Apply on portal ↗</a></div>
     </article>`).join('');
   $$('.add-live').forEach(button => button.addEventListener('click', () => openLiveJob(Number(button.dataset.id))));
   $$('.job-resume').forEach(button => button.addEventListener('click', () => jumpToFactory(Number(button.dataset.id))));
+  $$('.job-email').forEach(button => button.addEventListener('click', () => jumpToOutreach(Number(button.dataset.id))));
+  paintRadarBadges();
+}
+function paintRadarBadges() {
+  const index = state.factoryIndex || {};
+  $$('.radar-badges').forEach(node => {
+    const info = index[Number(node.dataset.badges)];
+    if (!info) return;
+    const gate = (info.knockout_summary && info.knockout_summary.status) || 'CLEAR';
+    const gateClass = gate === 'BLOCKED' ? 'gate-blocked' : gate === 'REVIEW' ? 'gate-review' : 'gate-clear';
+    const gateLabel = gate === 'BLOCKED' ? 'Gate blocked' : gate === 'REVIEW' ? 'Gate review' : 'No hard gate';
+    const layout = (info.auto_layout && info.auto_layout.label) || '';
+    node.innerHTML = `${layout ? `<span class="radar-layout" title="${esc((info.auto_layout && info.auto_layout.reason) || '')}">${esc(layout.split('·')[0].trim())}</span>` : ''}
+      <span class="${gateClass}" title="${esc((info.knockout_summary && info.knockout_summary.headline) || '')}">${gateLabel}</span>
+      ${info.score ? `<span>${info.score}% match</span>` : ''}`;
+  });
 }
 function jumpToFactory(id) {
   const section = $('#factory');
@@ -578,6 +595,8 @@ async function loadFactory() {
   try {
     const result = await api(url);
     state.factoryJobs = result.items || [];
+    indexFactoryJobs();
+    paintRadarBadges();
     const tailorable = state.factoryJobs.filter(job => job.tailorable);
     $('#factoryMeta').textContent = `${tailorable.length} of ${state.factoryJobs.length} live jobs are ready for a tailored resume · ${esc(result.selected_location)} focus · generated from the same records as the radar`;
     renderFactoryCards();
@@ -798,6 +817,186 @@ async function loadInsights() {
   } catch (error) { /* insights are secondary; keep the page usable */ }
 }
 
+
+/* ---------------- Recruiter outreach ---------------- */
+function outreachJobOptions() {
+  const jobs = state.factoryJobs || [];
+  const select = $('#outreachJob');
+  const current = select.value;
+  select.innerHTML = jobs.length
+    ? jobs.map(job => `<option value="${job.id}">${esc(job.title)} · ${esc(job.company || '')}</option>`).join('')
+    : '<option value="">No live jobs — refresh the radar first</option>';
+  if (current && jobs.some(job => String(job.id) === String(current))) select.value = current;
+}
+function activeKind() {
+  return ($('#outreachKinds .active')?.dataset.kind) || 'application';
+}
+function setOutreachKind(kind) {
+  $$('#outreachKinds button').forEach(button => button.classList.toggle('active', button.dataset.kind === kind));
+  const config = (state.outreachSettings?.kinds || []).find(item => item.key === kind);
+  if (config) {
+    $('#kindHelp').textContent = config.help;
+    $('#attachResume').checked = Boolean(config.attachments);
+    $('#attachCover').checked = Boolean(config.attachments);
+  }
+}
+async function loadOutreach() {
+  try {
+    const [settings, log] = await Promise.all([api('/api/outreach/settings'), api('/api/outreach/log')]);
+    state.outreachSettings = settings;
+    state.outreachContacts = log.contacts || [];
+    state.outreachSettings.contacts = state.outreachContacts;
+    renderOutreachSettings(settings);
+    renderOutreachLog(log);
+  } catch (error) {
+    $('#deliveryState').textContent = 'Sender unavailable';
+  }
+  if (!state.factoryJobs?.length) {
+    try {
+      const data = await factoryFetch('/api/resume/factory/jobs?limit=40');
+      state.factoryJobs = data.items || [];
+    } catch { /* the picker stays empty and says so */ }
+  }
+  outreachJobOptions();
+  if (!$('#outreachKinds').children.length) {
+    const kinds = state.outreachSettings?.kinds || [
+      {key:'application', label:'Application', help:'Sending your resume for a posted role.'},
+      {key:'referral', label:'Referral request', help:'Asking someone inside the company for a referral.'},
+      {key:'follow_up', label:'Follow-up', help:'Following up on an application.'},
+      {key:'recruiter_intro', label:'Recruiter intro', help:'A cold note to a recruiter.'},
+    ];
+    $('#outreachKinds').innerHTML = kinds.map(kind =>
+      `<button type="button" data-kind="${kind.key}">${esc(kind.label)}</button>`).join('');
+    $$('#outreachKinds button').forEach(button =>
+      button.addEventListener('click', () => setOutreachKind(button.dataset.kind)));
+    setOutreachKind('application');
+  }
+  indexFactoryJobs();
+  paintRadarBadges();
+}
+function indexFactoryJobs() {
+  const index = {};
+  (state.factoryJobs || []).forEach(job => { index[job.id] = job; });
+  state.factoryIndex = index;
+}
+function renderOutreachSettings(settings) {
+  const sender = settings.sender || {};
+  $('#outreachSender').textContent = sender.email || 'Set SMTP_USER to choose a sender';
+  const ready = settings.delivery === 'smtp';
+  $('#deliveryState').textContent = ready
+    ? `Direct sending ready · ${settings.host}:${settings.port}`
+    : 'Gmail link mode · add an App Password to send from the app';
+  $('#outreachNote').textContent = ready
+    ? 'Send is one click: the app emails the recruiter from your mailbox and logs it.'
+    : 'Direct sending is off, so “Send” saves the draft and opens Gmail with everything filled in.';
+  const setup = settings.setup || [];
+  $('#smtpSetup').innerHTML = `<ol>${setup.map(step => `<li>${esc(step)}</li>`).join('')}</ol>`;
+  $('#sendEmail').textContent = ready ? 'Send from my Gmail' : 'Save draft & open Gmail';
+}
+function renderOutreachLog(data) {
+  const counts = data.counts || {};
+  $('#outreachCounts').textContent = `${counts.sent || 0} sent · ${counts.drafts || 0} drafts · ${counts.failed || 0} failed`;
+  const items = data.items || [];
+  $('#outreachLog').innerHTML = items.length
+    ? `<div class="log-table">${items.slice(0, 12).map(item => `<div class="log-row">
+        <span class="log-status ${esc(item.status)}">${esc(item.status)}</span>
+        <b>${esc(item.to_email || 'No recipient')}</b>
+        <span class="hide-sm">${esc(item.subject || '')}</span>
+        <span class="hide-sm">${esc((item.created_at || '').slice(0, 10))}</span>
+      </div>`).join('')}</div>`
+    : '<p class="insight-empty">No emails yet. Write the first one above — it will be logged here with its recipient.</p>';
+}
+function jumpToOutreach(id) {
+  const section = $('#outreach');
+  if (!section) return;
+  section.scrollIntoView({behavior: 'smooth', block: 'start'});
+  const select = $('#outreachJob');
+  if (select && [...select.options].some(option => Number(option.value) === Number(id))) {
+    select.value = String(id);
+    generateEmail();
+  }
+}
+function updateEmailLinks() {
+  const to = $('#emailTo').value.trim();
+  const subject = $('#emailSubject').value.trim();
+  const body = $('#emailBody').value;
+  const base = 'https://mail.google.com/mail/?view=cm&fs=1';
+  $('#openGmail').href = `${base}&to=${encodeURIComponent(to)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  $('#copyEmail').disabled = !body;
+  $('#sendEmail').disabled = !body;
+  $('#emailMeta').textContent = body ? `${body.trim().split(/\s+/).length} words · ${body.length} characters` : '';
+}
+async function generateEmail() {
+  const jobId = Number($('#outreachJob').value);
+  if (!jobId) { toast('Pick a live posting first.', 'error'); return; }
+  const button = $('#generateEmail');
+  button.disabled = true; button.textContent = 'Writing…';
+  try {
+    const params = new URLSearchParams({
+      job_id: jobId, kind: activeKind(),
+      recruiter_name: $('#outreachName').value.trim(),
+      recruiter_email: $('#outreachTo').value.trim(),
+      attach_resume: $('#attachResume').checked,
+      attach_cover: $('#attachCover').checked,
+    });
+    const draft = await api(`/api/outreach/draft?${params}`);
+    state.outreachDraft = draft;
+    $('#emailTo').value = draft.to || $('#outreachTo').value.trim();
+    $('#emailSubject').value = draft.subject;
+    $('#emailBody').value = draft.body;
+    renderGuidance(draft);
+    updateEmailLinks();
+    toast(`Draft ready · ${draft.layout.label} · ${draft.word_count} words`);
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    button.disabled = false; button.textContent = 'Write the email';
+  }
+}
+function renderGuidance(draft) {
+  const notes = [];
+  (draft.warnings || []).forEach(text => notes.push(`<div>${esc(text)}</div>`));
+  if (draft.gate === 'BLOCKED') notes.push('<div>The knockout pre-check is blocked for this posting.</div>');
+  if (!(draft.warnings || []).length) {
+    notes.push(`<div class="ok">Evidence used: ${esc((draft.evidence_used || []).length)} number${(draft.evidence_used || []).length === 1 ? '' : 's'} from your own work. Attachments: ${esc((draft.attachments || []).join(', ') || 'none')}</div>`);
+  }
+  $('#emailGuidance').innerHTML = notes.join('');
+}
+async function sendOutreach(saveOnly = false) {
+  const jobId = Number($('#outreachJob').value);
+  const body = $('#emailBody').value.trim();
+  if (!jobId || !body) { toast('Write the email first.', 'error'); return; }
+  const button = saveOnly ? $('#saveDraftEmail') : $('#sendEmail');
+  const label = button.textContent;
+  button.disabled = true; button.textContent = saveOnly ? 'Saving…' : 'Sending…';
+  try {
+    const result = await api('/api/outreach/send', {
+      method: 'POST',
+      body: JSON.stringify({
+        job_id: jobId, kind: activeKind(), to: $('#emailTo').value.trim(),
+        subject: $('#emailSubject').value.trim(), body,
+        recruiter_name: $('#outreachName').value.trim(), recruiter_role: $('#outreachRole').value.trim(),
+        attach_resume: $('#attachResume').checked, attach_cover: $('#attachCover').checked,
+        mark_applied: !saveOnly, save_only: saveOnly,
+      }),
+    });
+    if (result.sent) {
+      toast(`Sent to ${result.to} · attached ${result.attachments.join(', ')}${result.follow_up_on ? ` · follow-up ${result.follow_up_on}` : ''}`);
+    } else if (saveOnly) {
+      toast('Draft saved. Nothing was sent.');
+    } else {
+      toast(result.message);
+      if (result.gmail_url) window.open(result.gmail_url, '_blank', 'noopener');
+    }
+    const log = await api('/api/outreach/log');
+    renderOutreachLog(log);
+    loadFollowUps();
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    button.disabled = false; button.textContent = label;
+  }
+}
 async function runATS() {
   const job_description = $('#atsText').value.trim(), job_title = $('#atsTitle').value.trim() || 'Target role';
   if (job_description.length < 30) return toast('Paste at least 30 characters from a real job description.', 'error');
@@ -919,6 +1118,21 @@ function bindEvents() {
   $('#factoryRefresh').addEventListener('click', loadFactory);
   $('#factoryBundle').addEventListener('click', downloadFactoryBundle);
   $('#factoryDetail')?.addEventListener('click', () => {});
+  $('#generateEmail')?.addEventListener('click', generateEmail);
+  $('#sendEmail')?.addEventListener('click', () => sendOutreach(false));
+  $('#saveDraftEmail')?.addEventListener('click', () => sendOutreach(true));
+  $('#copyEmail')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(`Subject: ${$('#emailSubject').value}\n\n${$('#emailBody').value}`);
+      toast('Subject and body copied.');
+    } catch { toast('Copy failed — select the text manually.', 'error'); }
+  });
+  ['#emailTo', '#emailSubject', '#emailBody'].forEach(selector =>
+    $(selector)?.addEventListener('input', updateEmailLinks));
+  $('#outreachJob')?.addEventListener('change', () => {
+    const saved = (state.outreachSettings?.contacts || []).find(contact => Number(contact.job_id) === Number($('#outreachJob').value));
+    if (saved) { $('#outreachName').value = saved.name || ''; $('#outreachTo').value = saved.email || ''; }
+  });
   ['#factoryTemplate', '#factoryLocation', '#factoryLimit'].forEach(selector =>
     $(selector).addEventListener('change', () => { $('#factoryDetail').hidden = true; loadFactory(); }));
   $('#menuButton').addEventListener('click', () => { const open=$('#nav').classList.toggle('open'); $('#menuButton').setAttribute('aria-expanded', String(open)); });
@@ -958,7 +1172,7 @@ async function initialize() {
   await registerPWA();
   try {
     await preparePrivateAccess();
-    await Promise.all([loadRoles(), loadMetrics(), loadPipeline(), loadProjects(), loadSkills(), loadQuestions(), loadTrends(), loadShortlist(), loadFactory(), loadFollowUps(), loadInsights()]);
+    await Promise.all([loadRoles(), loadMetrics(), loadPipeline(), loadProjects(), loadSkills(), loadQuestions(), loadTrends(), loadShortlist(), loadFactory(), loadFollowUps(), loadInsights(), loadOutreach()]);
     await Promise.all([loadPortals(), loadLiveJobs()]);
     const status = await api('/api/scraper/status');
     if (status.running) {

@@ -31,6 +31,7 @@
       <a href="#pipeline">Pipeline</a>
       <a href="#resume">Resume</a>
       <a href="#factory">Factory</a>
+      <a href="#outreach">Outreach</a>
       <a href="#projects">Projects</a>
       <a href="#roadmap">Roadmap</a>
       <a href="#skills">Skills</a>
@@ -229,9 +230,58 @@
       <p class="factory-footnote">Readiness percentages are deterministic profile-vs-JD diagnostics, not employer ATS scores. Nothing is submitted to an employer, and no ATS pass or interview can be guaranteed. Verify each live posting before applying.</p>
     </section>
 
+
+    <section id="outreach" class="content-section section-wrap outreach-section">
+      <div class="section-heading">
+        <div><div class="section-index">05 / REACH OUT</div><h2>Email the <em>recruiter</em></h2><p>The body is written from the same evidence as your resume — the posting's own words, your real numbers, one honest line about any gap — then sent from your own Gmail and logged against the job.</p></div>
+        <div class="resume-source-badge"><span>SENDING FROM</span><b id="outreachSender">soumyadipsarkar2106@gmail.com</b><small id="deliveryState">Checking sender…</small></div>
+      </div>
+
+      <div class="outreach-grid">
+        <aside class="outreach-side glass">
+          <div class="panel-title"><div><span>STEP 1</span><h3>Choose the posting</h3></div></div>
+          <label class="compose-field">Live posting<select id="outreachJob" aria-label="Posting to write about"><option value="">Loading live jobs…</option></select></label>
+          <div class="kind-tabs" id="outreachKinds" role="tablist" aria-label="Email kind"></div>
+          <p class="kind-help" id="kindHelp"></p>
+          <div class="outreach-fields">
+            <label>Recruiter name<input id="outreachName" type="text" placeholder="Priya Nair" autocomplete="off"></label>
+            <label>Recruiter email<input id="outreachTo" type="email" placeholder="priya.nair@company.com" autocomplete="off"></label>
+            <label>Their role<input id="outreachRole" type="text" placeholder="Talent Acquisition" autocomplete="off"></label>
+          </div>
+          <label class="checkbox-row"><input type="checkbox" id="attachResume" checked><span>Attach the tailored resume (PDF)</span></label>
+          <label class="checkbox-row"><input type="checkbox" id="attachCover" checked><span>Attach the cover letter (PDF)</span></label>
+          <button class="btn btn-primary" id="generateEmail" type="button">Write the email</button>
+          <div class="outreach-note" id="outreachNote">Nothing is ever sent automatically. You review every word first.</div>
+        </aside>
+
+        <div class="outreach-compose glass">
+          <div class="compose-head"><div><span>STEP 2</span><h3>Review and send</h3></div><span class="compose-count" id="emailMeta"></span></div>
+          <label class="compose-field">To<input id="emailTo" type="email" placeholder="Add the recruiter's email"></label>
+          <label class="compose-field">Subject<input id="emailSubject" type="text" placeholder="Generated subject appears here"></label>
+          <label class="compose-field">Body<textarea id="emailBody" rows="16" spellcheck="true" placeholder="Choose a posting and press “Write the email”."></textarea></label>
+          <div class="email-guidance" id="emailGuidance"></div>
+          <div class="compose-actions">
+            <button class="btn btn-primary" id="sendEmail" type="button">Send from my Gmail</button>
+            <a class="btn btn-secondary" id="openGmail" href="#" target="_blank" rel="noopener">Open in Gmail ↗</a>
+            <button class="btn btn-secondary" id="copyEmail" type="button">Copy email</button>
+            <button class="btn btn-ghost" id="saveDraftEmail" type="button">Save draft</button>
+          </div>
+          <details class="setup-note">
+            <summary>How direct sending works (and what to do if the button says “no sender”)</summary>
+            <div id="smtpSetup">Loading…</div>
+          </details>
+        </div>
+      </div>
+
+      <div class="outreach-log glass">
+        <div class="panel-title"><div><span>OUTREACH LOG</span><h3>What you have sent, to whom</h3></div><small id="outreachCounts"></small></div>
+        <div id="outreachLog"><p class="insight-empty">No emails yet.</p></div>
+      </div>
+    </section>
+
     <section id="projects" class="content-section section-wrap">
       <div class="section-heading">
-        <div><div class="section-index">05 / BUILD</div><h2>Enterprise project <em>lab</em></h2><p>Sixteen interview-ready blueprints from fundamentals to production architecture.</p></div>
+        <div><div class="section-index">06 / BUILD</div><h2>Enterprise project <em>lab</em></h2><p>Sixteen interview-ready blueprints from fundamentals to production architecture.</p></div>
         <div class="project-legend"><span><i class="dot basic"></i> Foundation</span><span><i class="dot intermediate"></i> Intermediate</span><span><i class="dot advanced"></i> Advanced</span></div>
       </div>
       <div class="project-grid" id="projectGrid"><div class="project-card skeleton-card"></div><div class="project-card skeleton-card"></div></div>
@@ -244,7 +294,7 @@
 
     <section id="roadmap" class="content-section section-wrap">
       <div class="section-heading">
-        <div><div class="section-index">06 / TRANSITION</div><h2>Data Analyst <em>roadmap</em></h2><p>A complete domain-change path from BPO operations experience to evidence-backed analytics work.</p></div>
+        <div><div class="section-index">07 / TRANSITION</div><h2>Data Analyst <em>roadmap</em></h2><p>A complete domain-change path from BPO operations experience to evidence-backed analytics work.</p></div>
         <div class="roadmap-progress"><div><strong id="roadmapPercent">0%</strong><small id="roadmapCount">0 of 0 complete</small></div><span><i id="roadmapBar"></i></span></div>
       </div>
       <div class="roadmap-priority glass"><b>YOUR TRANSFERABLE ADVANTAGE</b><p>Use your operations, SLA, AHT, WFM and stakeholder experience as business context—but prove the domain change with SQL, Power BI, Excel, Python and portfolio evidence. Do not present BPO process work as the target role.</p></div>
@@ -254,7 +304,7 @@
 
     <section id="skills" class="content-section section-wrap">
       <div class="section-heading">
-        <div><div class="section-index">07 / SHARPEN</div><h2>Skills mastery <em>matrix</em></h2><p>Adjust self-assessments as evidence grows. Changes save immediately.</p></div>
+        <div><div class="section-index">08 / SHARPEN</div><h2>Skills mastery <em>matrix</em></h2><p>Adjust self-assessments as evidence grows. Changes save immediately.</p></div>
         <div class="readiness-ring"><span id="readinessValue">—</span><small>readiness</small></div>
       </div>
       <div class="skill-grid" id="skillGrid"></div>
@@ -262,7 +312,7 @@
 
     <section id="interview" class="content-section section-wrap split-section">
       <div class="interview-panel glass">
-        <div class="section-index">08 / PRACTICE</div>
+        <div class="section-index">09 / PRACTICE</div>
         <h2>Technical interview <em>simulator</em></h2>
         <div class="sim-controls"><select id="interviewCategory"><option value="">All domains</option><option>SQL</option><option>Power BI</option><option>WFM</option><option>Python</option><option>Analytics</option><option>Architecture</option><option>Behavioral</option></select><select id="interviewDifficulty"><option value="">All levels</option><option>Intermediate</option><option>Advanced</option></select></div>
         <div class="question-card" id="questionCard">
@@ -274,7 +324,7 @@
       </div>
 
       <div id="ats" class="ats-panel glass">
-        <div class="section-index">09 / QUICK CHECK</div>
+        <div class="section-index">10 / QUICK CHECK</div>
         <h2>ATS resume <em>matcher</em></h2>
         <p>Paste a real job description. The score is transparent keyword coverage—not a fake recruiter prediction.</p>
         <label>Target job title<input id="atsTitle" placeholder="e.g. Workforce Management Analyst"></label>

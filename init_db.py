@@ -268,6 +268,32 @@ def init_db() -> None:
       filename TEXT, sha256 TEXT, bytes INTEGER, pipeline_job_id INTEGER, created_at TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_resume_artifacts_job ON resume_artifacts(job_id);
+CREATE TABLE IF NOT EXISTS outreach_emails (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER,
+    kind TEXT,
+    to_email TEXT,
+    cc TEXT,
+    subject TEXT,
+    body TEXT,
+    status TEXT,
+    provider TEXT,
+    message_id TEXT,
+    error TEXT,
+    attachments TEXT,
+    created_at TEXT,
+    sent_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_outreach_job ON outreach_emails(job_id);
+CREATE INDEX IF NOT EXISTS idx_outreach_status ON outreach_emails(status);
+CREATE TABLE IF NOT EXISTS recruiter_contacts (
+    job_id INTEGER PRIMARY KEY,
+    name TEXT,
+    email TEXT,
+    role TEXT,
+    notes TEXT,
+    updated_at TEXT
+);
     CREATE INDEX IF NOT EXISTS idx_resume_artifacts_created ON resume_artifacts(created_at);
     CREATE INDEX IF NOT EXISTS idx_live_role ON live_scraped_jobs(role_query, match_score DESC);
     CREATE INDEX IF NOT EXISTS idx_live_seen ON live_scraped_jobs(last_seen_at DESC);

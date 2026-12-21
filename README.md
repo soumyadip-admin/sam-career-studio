@@ -22,6 +22,7 @@ A responsive, source-aware career command center for **Soumyadip Sarkar (Sam)**.
 - **Evidence-first Resume Studio:** paste a real JD, compare supported/partial/missing requirements, and download a single-column DOCX or PDF tailored only from the supplied resume. Startek is corrected to Dec 2025–Sep 2026.
 - **Resume Factory — one ATS resume per live radar job:** every current shortlist record gets its own tailored DOCX/PDF built from the same verified profile, **a layout auto-chosen from the posting's role family** (four designs, not one fixed template), a **summary composed per JD**, a matching engine that reorders only supported evidence, portfolio projects ranked to that posting, an automatic one-page compaction ladder, and a parser audit of every generated file.
 - **Knockout pre-check, cover letters and follow-through:** every card shows PASS/RISK/BLOCKED for the screening questions that actually reject people before a human reads the resume; each job also gets a JD-grounded cover letter; every generated file is fingerprinted in a **Resume Stack**; and the pipeline gains a **follow-up queue**, funnel analytics, JD→roadmap gap loop, repost detection and per-job interview prep + referral notes.
+- **Recruiter outreach — emails written, reviewed and sent from your own Gmail:** every live posting can produce an application email, a referral request, a recruiter introduction or a follow-up, written from the same evidence as the resume and sent via SMTP (Gmail App Password) with the tailored PDFs attached. When SMTP is not configured the app saves the draft and opens Gmail prefilled, so it never silently fails.
 - **Skills sliders, interview simulator, CSV export and JD-specific ATS-style analysis** with an analysis fingerprint, scoring version, weighted breakdown and truth-safe evidence guidance.
 - Responsive layouts tested at desktop and 390px mobile widths.
 
@@ -44,6 +45,7 @@ The radar already finds the postings; the factory turns each of them into a subm
 Honesty rules that the factory inherits and the tests enforce:
 
 - No missing skill, employer, degree, date or metric is ever added to a resume.
+- An outreach email names a real gap rather than hiding it, and never claims a tool the profile cannot support.
 - A layout is chosen for readability, never to hide a gap; the same posting downloaded in two templates differs in structure, not in claims.
 - A posting whose captured description is too thin is still processed, but the UI labels it and the ZIP `analysis.json` records `thin_description: true`; the full JD should be re-run through the Resume Studio before applying.
 - Readiness percentages are deterministic profile-vs-JD diagnostics, not employer ATS scores, and no ATS pass or interview is guaranteed.
@@ -61,6 +63,30 @@ Honesty rules that the factory inherits and the tests enforce:
 | `GET /api/resume/stack` · `POST /api/resume/stack/attach` | Fingerprinted (SHA-256) record of every generated file, attachable to a pipeline card |
 | `GET /api/follow-ups` · `POST /api/jobs/{id}/follow-up` | Follow-up queue (overdue / due / soon, weekday-aware) and per-job follow-up dates |
 | `GET /api/insights/funnel` · `/gaps` · `/reposts` | Application funnel, repeated JD gaps → roadmap, duplicate postings / ghost-job scan |
+| `GET /api/outreach/settings` | Whether this deployment can send directly, from which address, and how to enable it |
+| `GET /api/outreach/draft` | Email draft for one posting (`job_id`, `kind`, recruiter name/email, attachment flags) plus a prefilled Gmail link |
+| `POST /api/outreach/send` | Send via SMTP (attaching resume + cover letter), save a draft, or hand back the Gmail link — and log it |
+| `GET /api/outreach/log` · `POST /api/jobs/{id}/recruiter` | Send history with recipients, and the recruiter contact remembered per posting |
+
+## Recruiter outreach (email)
+
+The radar finds the posting, the factory writes the resume — the Outreach section writes the message that carries it.
+
+| Step | What happens |
+|---|---|
+| 1. Choose the posting | Any current radar record, plus the email kind: application, referral request, recruiter introduction or follow-up. |
+| 2. Ground the body | The same family/evidence engine that writes the resume writes the email: one role-specific paragraph, then three numbers from your own work, the toolset you actually have, and one honest line naming the biggest gap. |
+| 3. Review | Subject, body, word count and the reader-facing warnings (blocked gate, missing recipient, self-addressed test) are shown before anything leaves. Nothing is generated and sent in the same breath, and nothing is ever sent in the background. |
+| 4. Send | With `SMTP_USER` + `SMTP_PASSWORD` (a Gmail App Password) the app sends from your mailbox, attaching the tailored resume and cover letter, then logs the message, marks the card Applied and schedules a follow-up at 7 business days. Without credentials it saves a draft and opens a prefilled Gmail compose window instead. |
+| 5. Log | Every message is stored with recipient, subject, body, provider and status (`sent` / `draft` / `failed`), so a follow-up never goes to the wrong person. |
+
+Enable direct sending:
+
+1. Google Account → Security → 2-Step Verification → **App passwords** → create one for Mail.
+2. Set `SMTP_USER=soumyadipsarkar2106@gmail.com` and `SMTP_PASSWORD=<the 16-character password>` (Render → Environment, or `.env` locally — see `.env.example`).
+3. Restart. The header badge switches from `Gmail link mode` to `Direct sending ready`.
+
+The app never guesses a recruiter's address: you paste it, it is remembered per posting, and the address appears in every log row.
 
 ## Data-integrity policy
 
