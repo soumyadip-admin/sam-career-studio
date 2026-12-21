@@ -21,10 +21,18 @@ from pydantic import BaseModel, Field, HttpUrl
 
 from init_db import DB_PATH, init_db
 from scanner import SCAN_LOCK, run_full_scan
-from resume_engine import analyze_job, build_docx, build_pdf, safe_filename
+from resume_engine import analyze_job, build_docx, build_pdf, safe_filename, template_style
+from resume_factory import (
+    DEFAULT_TEMPLATE,
+    FactoryError,
+    brief_analysis,
+    build_bundle,
+    build_job_files,
+    describe_result,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
-BUILD_ID = "2026.11.20-pwa.6"
+BUILD_ID = "2026.12.21-resume-factory.1"
 APP_ACCESS_KEY = os.getenv("APP_ACCESS_KEY", "").strip()
 VALID_STATUSES = ["Interested", "Applied", "Assessment", "Interview", "HR Round", "Selected"]
 LOCATION_GROUPS = {"preferred", "kolkata", "bengaluru", "hyderabad", "remote", "other-india"}
@@ -214,6 +222,21 @@ class ATSRequest(BaseModel):
 
 class ResumeDownloadRequest(ATSRequest):
     file_format: str = Field(default="docx", pattern="^(docx|pdf)$")
+
+
+class FactoryDownloadRequest(BaseModel):
+    job_id: int = Field(ge=1)
+    file_format: str = Field(default="pdf", pattern="^(docx|pdf)$")
+    template: str = Field(default=DEFAULT_TEMPLATE, pattern="^(classic|professional)$")
+
+
+class FactoryBundleRequest(BaseModel):
+    job_ids: list[int] = Field(default_factory=list, max_length=40)
+    location_group: str = Field(default="preferred")
+    role: str = Field(default="", max_length=120)
+    limit: int = Field(default=12, ge=1, le=40)
+    file_format: str = Field(default="both", pattern="^(docx|pdf|both)$")
+    template: str = Field(default=DEFAULT_TEMPLATE, pattern="^(classic|professional)$")
 
 
 class JarvisRequest(BaseModel):
@@ -726,6 +749,125 @@ def resume_download(payload: ResumeDownloadRequest):
         io.BytesIO(content), media_type=media_type,
         headers={"Content-Disposition": f'attachment; filename="{filename}"',
                  "Cache-Control": "no-store"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Resume Factory: one ATS-safe resume per live radar job
+# ---------------------------------------------------------------------------
+FACTORY_WHERE = ["is_active=1", "excluded_reason IS NULL", TRANSITION_ROLE_SQL,
+                 "(freshness_verified=1 OR source='Google Sheet Tracker')"]
+
+
+def factory_jobs(location_group: str = "preferred", role: str = "", limit: int = 12) -> list[dict]:
+    """Live records eligible for a factory resume, ranked exactly like the radar shortlist."""
+    if (location_group or "preferred").strip().lower() not in LOCATION_GROUPS:
+        raise HTTPException(422, "Unknown location group")
+    where = list(FACTORY_WHERE); params: list = []
+    add_location_group(where, params, location_group)
+    if role:
+        where.append("(title LIKE ? OR role_query LIKE ? OR description LIKE ?)")
+        params += [f"%{role}%", f"%{role}%", f"%{role}%"]
+    order = """freshness_verified DESC,
+        CASE WHEN datetime(posted_at)>=datetime('now','-24 hours') THEN 0 ELSE 1 END,
+        match_score DESC,COALESCE(posted_at,source_observed_at,last_seen_at) DESC"""
+    return rows(f"SELECT * FROM live_scraped_jobs WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ?",
+                (*params, limit))
+
+
+def factory_job(job_id: int) -> dict:
+    job = one(f"SELECT * FROM live_scraped_jobs WHERE id=? AND is_active=1 AND excluded_reason IS NULL", (job_id,))
+    if not job:
+        raise HTTPException(404, "That live job is no longer active. Refresh the radar and pick a current listing.")
+    return job
+
+
+@app.get("/api/resume/factory/jobs")
+def resume_factory_jobs(location_group: str = "preferred", role: str = "", limit: int = Query(12, ge=1, le=40)):
+    """Every current radar job with its tailored-resume readiness and honest gap list."""
+    jobs = factory_jobs(location_group=location_group, role=role, limit=limit)
+    items = []
+    for job in jobs:
+        try:
+            analysis = brief_analysis(job)
+        except ValueError as error:  # A record too thin to analyse is reported, never faked.
+            items.append({"id": job["id"], "title": job.get("title"), "company": job.get("company"),
+                          "location": job.get("location"), "source": job.get("source"), "url": job.get("url"),
+                          "posted_at": job.get("posted_at"), "match_score": job.get("match_score"),
+                          "tailorable": False, "reason": str(error)})
+            continue
+        items.append({
+            "id": job["id"], "title": job.get("title"), "company": job.get("company"),
+            "location": job.get("location"), "source": job.get("source"), "url": job.get("url"),
+            "posted_at": job.get("posted_at"), "match_score": job.get("match_score"),
+            "tailorable": True, **analysis,
+        })
+    return {
+        "items": items,
+        "count": len(items),
+        "templates": [{"key": key, "label": template_style(key)["label"]} for key in ("classic", "professional")],
+        "profile_note": ("Every resume uses the verified profile only: supplied PDF resumes plus the public portfolio "
+                         "case studies. Missing skills are reported, never written into a file."),
+        "disclaimer": "Readiness percentages are deterministic profile-vs-JD diagnostics, not employer ATS scores.",
+        "selected_location": location_group,
+    }
+
+
+@app.get("/api/resume/factory/job/{job_id}")
+def resume_factory_preview(job_id: int, template: str = Query(DEFAULT_TEMPLATE, pattern="^(classic|professional)$")):
+    """Full analysis + ATS audit for one live job, without downloading anything."""
+    job = factory_job(job_id)
+    try:
+        result = build_job_files(job, formats=("pdf",), template=template)
+    except FactoryError as error:
+        raise HTTPException(422, str(error)) from error
+    return describe_result(result)
+
+
+@app.post("/api/resume/factory/download")
+def resume_factory_download(payload: FactoryDownloadRequest):
+    """One-click ATS resume for a single live radar job."""
+    job = factory_job(payload.job_id)
+    try:
+        result = build_job_files(job, formats=(payload.file_format,), template=payload.template)
+    except FactoryError as error:
+        raise HTTPException(422, str(error)) from error
+    meta = result["files"][payload.file_format]
+    failed = [check["check"] for check in meta["ats_checks"] if not check["passed"]]
+    media_type = ("application/pdf" if payload.file_format == "pdf"
+                  else "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    return StreamingResponse(
+        io.BytesIO(meta["content"]), media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{meta["filename"]}"',
+            "Cache-Control": "no-store",
+            "X-ATS-Checks-Failed": str(len(failed)),
+            "X-Readiness-Score": str(result["analysis"]["score"]),
+        },
+    )
+
+
+@app.post("/api/resume/factory/bundle")
+def resume_factory_bundle(payload: FactoryBundleRequest):
+    """ZIP of tailored resumes for many live jobs, with JDs, per-file ATS audits and an index."""
+    if payload.job_ids:
+        wanted = payload.job_ids[:payload.limit or len(payload.job_ids)]
+        placeholders = ",".join("?" for _ in wanted)
+        jobs = rows(f"""SELECT * FROM live_scraped_jobs WHERE id IN ({placeholders})
+                        AND is_active=1 AND excluded_reason IS NULL
+                        ORDER BY COALESCE(posted_at,source_observed_at,last_seen_at) DESC""", tuple(wanted))
+    else:
+        jobs = factory_jobs(location_group=payload.location_group, role=payload.role, limit=payload.limit)
+    if not jobs:
+        raise HTTPException(404, "No live jobs matched that selection. Refresh the radar and try again.")
+    formats = ("pdf", "docx") if payload.file_format == "both" else (payload.file_format,)
+    try:
+        content, filename, _records = build_bundle(jobs, formats=formats, template=payload.template)
+    except FactoryError as error:
+        raise HTTPException(422, str(error)) from error
+    return StreamingResponse(
+        io.BytesIO(content), media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
     )
 
 
