@@ -303,6 +303,69 @@ CREATE TABLE IF NOT EXISTS outreach_runs (
     report TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_outreach_runs_day ON outreach_runs(run_on);
+CREATE TABLE IF NOT EXISTS recruiter_leads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL UNIQUE,
+    domain TEXT,
+    company TEXT,
+    job_id INTEGER,
+    source_kind TEXT,
+    source_url TEXT,
+    evidence TEXT,
+    kind TEXT,
+    score INTEGER DEFAULT 0,
+    status TEXT DEFAULT 'new',
+    reason TEXT,
+    discovered_at TEXT,
+    updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_leads_status ON recruiter_leads(status);
+CREATE TABLE IF NOT EXISTS lead_jobs (
+    lead_id INTEGER,
+    job_id INTEGER,
+    source_url TEXT,
+    evidence TEXT,
+    discovered_at TEXT,
+    PRIMARY KEY (lead_id, job_id)
+);
+CREATE TABLE IF NOT EXISTS lead_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_on TEXT,
+    started_at TEXT,
+    finished_at TEXT,
+    jobs_scanned INTEGER DEFAULT 0,
+    pages_fetched INTEGER DEFAULT 0,
+    leads_new INTEGER DEFAULT 0,
+    skipped INTEGER DEFAULT 0,
+    report TEXT
+);
+CREATE TABLE IF NOT EXISTS email_replies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id TEXT UNIQUE,
+    thread_id TEXT,
+    job_id INTEGER,
+    lead_id INTEGER,
+    from_email TEXT,
+    from_name TEXT,
+    subject TEXT,
+    received_at TEXT,
+    snippet TEXT,
+    body TEXT,
+    category TEXT,
+    needs_reply INTEGER DEFAULT 0,
+    handled INTEGER DEFAULT 0,
+    matched_by TEXT,
+    fetched_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_replies_job ON email_replies(job_id);
+CREATE TABLE IF NOT EXISTS mailbox_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at TEXT,
+    finished_at TEXT,
+    fetched INTEGER DEFAULT 0,
+    stored INTEGER DEFAULT 0,
+    error TEXT
+);
 CREATE TABLE IF NOT EXISTS interviews (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     job_id INTEGER,

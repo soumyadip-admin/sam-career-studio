@@ -1247,6 +1247,161 @@ async function interviewReply(interviewId, jobId) {
     toast('Confirmation email drafted below — review, then send.');
   } catch (error) { toast(error.message, 'error'); }
 }
+
+/* ---------------- AI desk: assistant, leads, replies ---------------- */
+async function loadDesk() {
+  try {
+    const [status, leads, replies] = await Promise.all([
+      api('/api/assistant'), api('/api/leads'), api('/api/replies'),
+    ]);
+    state.deskStatus = status;
+    $('#deskEngine').textContent = status.llm_ready ? `${status.engine} · ${status.model}` : 'Built-in engine';
+    $('#deskEngineNote').textContent = status.llm_ready
+      ? 'Model answers, grounded in your records'
+      : 'No API key set — deterministic answers';
+    if (status.llm_ready) $('#assistantNote').textContent = `Answers come from ${status.model}, using only your rows.`;
+    const totals = status.totals || {};
+    $('#deskTotals').textContent = `${totals.sent_all_time || 0} sent · ${totals.replies || 0} replies · ${totals.leads_total || 0} leads`;
+    $('#assistantChips').innerHTML = (status.suggestions || []).map(q =>
+      `<button type="button" data-q="${esc(q)}">${esc(q)}</button>`).join('');
+    $$('#assistantChips button').forEach(button => button.addEventListener('click', () => {
+      $('#assistantAsk').value = button.dataset.q; askAssistant();
+    }));
+    renderLeads(leads);
+    renderReplies(replies);
+  } catch (error) {
+    $('#deskEngine').textContent = 'Unavailable';
+    $('#assistantNote').textContent = error.message;
+  }
+}
+function appendAssistant(who, text, citations = []) {
+  const log = $('#assistantLog');
+  const wrapper = document.createElement('div');
+  wrapper.className = `assistant-msg ${who}`;
+  const cited = citations.length
+    ? `<div class="assistant-cites">${citations.slice(0, 6).map(c => `<span>${esc(c.type)} #${esc(String(c.id))}${c.label ? ' · ' + esc(String(c.label).slice(0, 34)) : ''}</span>`).join('')}</div>`
+    : '';
+  wrapper.innerHTML = `<b>${who === 'user' ? 'You' : 'AI desk'}</b><p>${esc(text)}</p>${cited}`;
+  log.appendChild(wrapper);
+  log.scrollTop = log.scrollHeight;
+}
+async function askAssistant() {
+  const input = $('#assistantAsk');
+  const question = input.value.trim();
+  if (!question) return;
+  appendAssistant('user', question);
+  input.value = '';
+  const button = $('#assistantSend');
+  button.disabled = true; button.textContent = '…';
+  const thinking = document.createElement('div');
+  thinking.className = 'assistant-msg bot';
+  thinking.innerHTML = '<b>AI desk</b><p>Reading your records…</p>';
+  $('#assistantLog').appendChild(thinking);
+  try {
+    const result = await api('/api/assistant', {method: 'POST', body: JSON.stringify({question, use_llm: true})});
+    thinking.remove();
+    appendAssistant('bot', result.answer, result.citations || []);
+    if (result.note) $('#assistantNote').textContent = result.note;
+  } catch (error) {
+    thinking.remove();
+    appendAssistant('bot', `I could not answer that: ${error.message}`);
+  } finally {
+    button.disabled = false; button.textContent = 'Ask';
+  }
+}
+function renderLeads(data) {
+  const counts = data.counts || {};
+  $('#leadCounts').textContent = `${counts.total || 0} found · ${counts.approved || 0} approved · ${counts.pending || 0} pending`;
+  $('#leadPolicy').textContent = data.policy || '';
+  const items = data.items || [];
+  $('#leadList').innerHTML = items.length ? items.slice(0, 14).map(lead => `
+    <article class="lead-row">
+      <header><b>${esc(lead.email)}</b><span class="cat-pill ${lead.status === 'approved' ? 'interview' : lead.status === 'rejected' ? 'rejection' : 'question'}">${esc(lead.status)}</span></header>
+      <div class="meta"><span>${esc(lead.job_company || lead.company || '')}</span><span>score ${lead.score}</span><span>${esc(lead.source_kind || '')}</span>${lead.job_title ? `<span>${esc(lead.job_title)}</span>` : ''}</div>
+      ${lead.evidence ? `<div class="evidence">“${esc(lead.evidence.slice(0, 180))}”</div>` : ''}
+      <div class="actions">
+        ${lead.status !== 'approved' ? `<button class="btn btn-primary btn-small lead-approve" data-id="${lead.id}">Approve</button>` : ''}
+        ${lead.status !== 'rejected' ? `<button class="btn btn-ghost btn-small lead-reject" data-id="${lead.id}">Reject</button>` : ''}
+        ${lead.source_url ? `<a class="btn btn-ghost btn-small" href="${safeUrl(lead.source_url)}" target="_blank" rel="noopener">Source ↗</a>` : ''}
+      </div>
+    </article>`).join('') : '<p class="insight-empty">No leads yet — press “Find addresses”. It reads only addresses a posting publishes.</p>';
+  $$('.lead-approve').forEach(button => button.addEventListener('click', () => decideLead(Number(button.dataset.id), true)));
+  $$('.lead-reject').forEach(button => button.addEventListener('click', () => decideLead(Number(button.dataset.id), false)));
+}
+async function decideLead(id, approved) {
+  try {
+    await api(`/api/leads/${id}`, {method: 'POST', body: JSON.stringify({approved})});
+    toast(approved ? 'Approved — the address is now the posting’s contact and joins the batch.' : 'Rejected.');
+    loadDesk(); loadAutomation();
+  } catch (error) { toast(error.message, 'error'); }
+}
+async function discoverLeads(includePages) {
+  const button = includePages ? $('#discoverLeadsPages') : $('#discoverLeads');
+  const label = button.textContent;
+  button.disabled = true; button.textContent = 'Reading postings…';
+  try {
+    const result = await api('/api/leads/discover', {method: 'POST',
+      body: JSON.stringify({limit_jobs: 25, fetch_pages: includePages, auto_approve: true})});
+    toast(result.message);
+    await loadDesk(); loadAutomation();
+  } catch (error) { toast(error.message, 'error'); }
+  finally { button.disabled = false; button.textContent = label; }
+}
+function renderReplies(data) {
+  const counts = data.counts || {};
+  $('#replyCounts').textContent = `${counts.total || 0} replies · ${counts.needs_reply || 0} need you`;
+  const settings = data.settings || {};
+  $('#mailboxMode').textContent = settings.configured
+    ? `Read-only ${settings.host} · ${settings.mode}`
+    : 'Needs SMTP_USER + SMTP_PASSWORD for IMAP';
+  const items = data.items || [];
+  state.replies = items;
+  $('#replyList').innerHTML = items.length ? items.slice(0, 12).map(reply => `
+    <article class="reply-row">
+      <header><b>${esc(reply.from_name || reply.from_email)}</b><span class="cat-pill ${esc(reply.category)}">${esc(reply.category_label || reply.category)}</span></header>
+      <div class="meta"><span>${esc(reply.subject || '')}</span>${reply.job_company ? `<span>${esc(reply.job_company)}</span>` : ''}<span>${esc((reply.received_at || '').slice(0, 10))}</span>${reply.needs_reply && !reply.handled ? '<span>needs reply</span>' : ''}</div>
+      <div class="snippet">${esc(reply.snippet || '')}</div>
+      <div class="actions">
+        <button class="btn btn-primary btn-small reply-draft" data-id="${reply.id}">Draft the reply</button>
+        ${reply.category === 'interview' ? `<button class="btn btn-secondary btn-small reply-interview" data-id="${reply.id}">Book a slot</button>` : ''}
+        <button class="btn btn-ghost btn-small reply-handled" data-id="${reply.id}">${reply.handled ? 'Mark unhandled' : 'Mark handled'}</button>
+      </div>
+    </article>`).join('') : '<p class="insight-empty">No replies yet. “Sync inbox” reads your mailbox read-only — nothing is marked read or deleted.</p>';
+  $$('.reply-draft').forEach(button => button.addEventListener('click', () => draftReply(Number(button.dataset.id))));
+  $$('.reply-interview').forEach(button => button.addEventListener('click', () => {
+    const reply = (state.replies || []).find(item => item.id === Number(button.dataset.id));
+    if (!reply) return;
+    $('#replyText').value = `${reply.subject}\n\n${reply.snippet}`;
+    document.querySelector('#interviews').scrollIntoView({behavior: 'smooth'});
+    toast('Pasted into the interview planner — press “Find the time”.');
+  }));
+  $$('.reply-handled').forEach(button => button.addEventListener('click', async () => {
+    try { await api(`/api/replies/${button.dataset.id}/handled`, {method: 'POST'}); loadDesk(); }
+    catch (error) { toast(error.message, 'error'); }
+  }));
+}
+async function draftReply(id) {
+  try {
+    const draft = await api(`/api/replies/${id}/draft`, {method: 'POST'});
+    $('#emailTo').value = draft.to || '';
+    $('#emailSubject').value = draft.subject;
+    $('#emailBody').value = draft.body;
+    updateEmailLinks();
+    document.querySelector('#outreach').scrollIntoView({behavior: 'smooth'});
+    toast(`Reply drafted (${draft.category_label}) — review it before sending.`);
+  } catch (error) { toast(error.message, 'error'); }
+}
+async function syncMailbox() {
+  const button = $('#syncMailbox');
+  const label = button.textContent;
+  button.disabled = true; button.textContent = 'Syncing…';
+  try {
+    const result = await api('/api/mailbox/sync', {method: 'POST', body: JSON.stringify({days: 21})});
+    toast(result.message + ` ${result.stored} new reply(s).`);
+    await loadDesk();
+  } catch (error) { toast(error.message, 'error'); }
+  finally { button.disabled = false; button.textContent = label; }
+}
 async function runATS() {
   const job_description = $('#atsText').value.trim(), job_title = $('#atsTitle').value.trim() || 'Target role';
   if (job_description.length < 30) return toast('Paste at least 30 characters from a real job description.', 'error');
@@ -1374,6 +1529,10 @@ function bindEvents() {
   $('#autoSendNow')?.addEventListener('click', () => runAutomation(false));
   $('#lettersRefresh')?.addEventListener('click', loadLetters);
   $('#lettersBundle')?.addEventListener('click', downloadLetterBundle);
+  $('#assistantForm')?.addEventListener('submit', event => { event.preventDefault(); askAssistant(); });
+  $('#discoverLeads')?.addEventListener('click', () => discoverLeads(false));
+  $('#discoverLeadsPages')?.addEventListener('click', () => discoverLeads(true));
+  $('#syncMailbox')?.addEventListener('click', syncMailbox);
   $('#parseReply')?.addEventListener('click', parseInterviewReply);
   $('#createInterview')?.addEventListener('click', createInterview);
   $('#sendEmail')?.addEventListener('click', () => sendOutreach(false));
@@ -1429,7 +1588,7 @@ async function initialize() {
   await registerPWA();
   try {
     await preparePrivateAccess();
-    await Promise.all([loadRoles(), loadMetrics(), loadPipeline(), loadProjects(), loadSkills(), loadQuestions(), loadTrends(), loadShortlist(), loadFactory(), loadFollowUps(), loadInsights(), loadOutreach(), loadLetters(), loadInterviews(), loadAutomation()]);
+    await Promise.all([loadRoles(), loadMetrics(), loadPipeline(), loadProjects(), loadSkills(), loadQuestions(), loadTrends(), loadShortlist(), loadFactory(), loadFollowUps(), loadInsights(), loadOutreach(), loadLetters(), loadInterviews(), loadAutomation(), loadDesk()]);
     await Promise.all([loadPortals(), loadLiveJobs()]);
     const status = await api('/api/scraper/status');
     if (status.running) {

@@ -71,6 +71,10 @@ Honesty rules that the factory inherits and the tests enforce:
 | `POST /api/outreach/send` | Send via SMTP (attaching resume + cover letter), save a draft, or hand back the Gmail link — and log it |
 | `GET /api/outreach/log` · `POST /api/jobs/{id}/recruiter` | Send history with recipients, and the recruiter contact remembered per posting |
 | `GET/POST /api/outreach/automation` · `GET /api/outreach/report` | Daily automation settings, queue and run reports |
+| `GET/POST /api/leads` · `/api/leads/discover` | Published recruiter addresses (evidence + status), and a discovery run |
+| `GET /api/replies` · `POST /api/mailbox/sync` | Read-only IMAP replies and a manual sync |
+| `POST /api/replies/{id}/handled` · `/draft` | Mark a reply handled; draft the answer from it |
+| `GET/POST /api/assistant` | Desk status (engine, suggestions, totals) and grounded answers |
 | `POST /api/outreach/run-daily` | Run today's batch (dry run by default) |
 | `GET /api/cover-letters` · `GET /api/cover-letters/{id}/text` · `POST /api/cover-letters/bundle` | Every posting's letter, its text version, and a ZIP of all of them |
 | `GET/POST /api/interviews` · `PATCH/DELETE /api/interviews/{id}` · `GET /api/interviews/{id}/ics` | Interview tracker and calendar invites |
@@ -132,6 +136,52 @@ The **Cover letters** tab gives every live posting its own letter: read it in fu
 or TXT, copy it into a portal field, or jump straight to emailing it. `Download every letter (ZIP)` bundles
 all of them with an index CSV. Each letter is rebuilt from that posting's requirements, so no two are the
 same document.
+
+## AI desk: leads, replies and the assistant
+
+The **AI desk** tab pulls the three halves of a job hunt into one place — who to email, what came back, and
+what it all means.
+
+### Lead discovery only uses addresses an employer published
+
+Discovery reads each live posting a second time and keeps an address **only if it appears in the posting text
+or on an employer career/contact page linked from that posting**:
+
+- the sentence around the address is stored as evidence, with the URL it came from, so every lead is checkable;
+- hiring mailboxes (`careers@`, `hiring@`, `hr@`, `talent@`, `jobs@` …) score higher than a bare personal name,
+  and a "send your CV to" cue adds weight; anything below the threshold waits for you to approve it;
+- noise mailboxes (`noreply@`, `support@`, `privacy@`, `unsubscribe@`) and image filenames are dropped;
+- aggregator pages (LinkedIn, Naukri, Indeed, Glassdoor, …) are never treated as employer career pages;
+- **no address is ever guessed** — the app never invents `careers@yourcompany.com`;
+- one address is stored once and emailed **once, ever**, even when several postings publish it.
+
+Approving a lead sets it as the posting's contact and the daily batch picks it up on the next run. Rejecting
+just records the decision.
+
+### Replies are read-only
+
+`Sync inbox` opens your mailbox over IMAP, selects the folder **read-only** and fetches with `BODY.PEEK`, so
+nothing is marked read, moved or deleted. Each new message is
+
+- classified as `interview` / `rejection` / `ack` / `question` / `other` (a rejection always wins over an interview),
+- matched back to a posting by contact address, then lead, then company or title in the subject,
+- stripped of the quoted thread, so the snippet and the assistant quote what the recruiter actually wrote,
+- flagged `needs reply` for interview requests and questions, and marked as replied on the posting's follow-up.
+
+`Draft the reply` writes the answer from that message: it confirms the time the recruiter proposed (parsed and
+normalised to IST) and offers two alternatives behind it — the `.ics` and the tracker entry come from the
+Interviews tab.
+
+### The assistant answers from your own records
+
+Ask it anything about the desk: what was sent, who replied and what they said, which addresses were found,
+who is in tomorrow's batch, what is missing, what to do today, or about a specific company.
+
+- The **built-in engine** is deterministic, always available and needs no key: it routes the question to a
+  section of your data and quotes the rows, with citation chips for each one.
+- If `GEMINI_API_KEY` (free from [Google AI Studio](https://aistudio.google.com/apikey)) or `OPENAI_API_KEY` is
+  set, free-form questions are also sent to that model **with only your records as context**, under an
+  instruction to never invent facts — and if the model fails, the built-in answer is shown instead with a note.
 
 ## Data-integrity policy
 
