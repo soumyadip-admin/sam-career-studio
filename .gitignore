@@ -1,0 +1,14 @@
+# Runtime data (recreated and seeded by init_db.py on start)
+career_engine.db
+career_engine.db-shm
+career_engine.db-wal
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# Generated resume samples / downloads (see README → Resume Factory)
+demo/
+*.zip

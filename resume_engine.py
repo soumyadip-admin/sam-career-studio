@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 
-PROFILE_VERSION = "supplied-resume-2026-11-20-r1"
+PROFILE_VERSION = "supplied-resume-plus-portfolio-2026-12-21-r2"
 STARTEK_DATE_CORRECTION = "Dec 2025 - Sep 2026"
 
 CONTACT = {
@@ -23,7 +23,54 @@ CONTACT = {
     "email": "soumyadipsarkar2106@gmail.com",
     "location": "Bangalore, India",
     "portfolio": "https://soumyadip-admin.github.io/data-analyst-portfolio/",
+    "portfolio_classic": "https://soumyadip-admin.github.io/data-analyst-portfolio/classic/",
+    "github": "https://github.com/soumyadip-admin",
+    "linkedin": "https://linkedin.com/in/soumyadipsarkar-1169aa131",
 }
+
+# Portfolio evidence from the public GitHub portfolio (classic site, 5 case studies).
+# These are user-published project claims with linked repositories, not invented skills.
+# Each entry carries domain keywords so the engine can rank the most relevant
+# projects first for a given JD (e.g. finance JD -> loan-risk project).
+PORTFOLIO_PROJECTS = [
+    {
+        "title": "End-to-End Vehicle Pricing Analytics",
+        "stack": "Excel | SQL | R | Tableau",
+        "summary": "Analyzed 7,994 automotive records across 25 years to uncover pricing dynamics, depreciation trends and market segments; built a regression model explaining 72% of price variance.",
+        "url": "https://github.com/soumyadip-admin/Data-Analytics-Car-Prices-Project",
+        "keywords": ("automotive", "vehicle", "car", "pricing", "regression", "depreciation", "market segment"),
+    },
+    {
+        "title": "Financial Risk and Loan Default Analysis",
+        "stack": "Excel | SQL | R | Tableau",
+        "summary": "Full-stack analysis of 120,000+ loan records to understand patterns before default; engineered risk tiers in SQL and built dashboards visualizing risk distribution.",
+        "url": "https://github.com/soumyadip-admin/Loan-Risk-Default-Analysis",
+        "keywords": ("financial", "finance", "loan", "credit", "risk", "default", "banking"),
+    },
+    {
+        "title": "Goibibo Flight Data - Analytics Pipeline",
+        "stack": "Excel | SQL | R | Tableau",
+        "summary": "Analyzed 80,000+ Indian flight bookings to optimize pricing and routes; designed a relational schema, wrote 20+ complex SQL queries and built an executive dashboard.",
+        "url": "https://github.com/soumyadip-admin/Goibibo-Flight-Data-Analysis",
+        "keywords": ("flight", "aviation", "travel", "booking", "route", "pricing"),
+    },
+    {
+        "title": "Telecom Customer Churn Analysis",
+        "stack": "Excel | SQL | R | Tableau | Power BI",
+        "summary": "End-to-end churn analysis for 7,043 telecom customers, identifying high-risk segments by contract type, tenure, charges and add-ons.",
+        "url": "https://github.com/soumyadip-admin/Telecom-Churn-Analysis",
+        "keywords": ("telecom", "churn", "customer", "retention", "contract", "tenure"),
+    },
+    {
+        "title": "Retail Sales Performance Dashboard",
+        "stack": "Excel | SQL | R | Tableau",
+        "summary": "Analyzed 500,000+ online retail transactions to understand revenue by country, product and time; built visualizations highlighting top customers, products and seasonal patterns.",
+        "url": "https://github.com/soumyadip-admin/Retail-Sales-Analysis",
+        "keywords": ("retail", "sales", "e-commerce", "ecommerce", "revenue", "transaction", "seasonal"),
+    },
+]
+
+TEMPLATES = ("classic", "professional")
 
 EDUCATION = [
     {
@@ -110,7 +157,45 @@ BASE_RESUME_TEXT = " ".join(
     [CONTACT["name"], "Senior Process Executive", *BASE_SKILLS, *(COURSES),
      EDUCATION[0]["degree"], PROJECT["title"], *PROJECT["bullets"]]
     + [part for role in EXPERIENCE for part in [role["title"], role["company"], *role["bullets"]]]
+    + [part for project in PORTFOLIO_PROJECTS for part in [project["title"], project["stack"], project["summary"]]]
 )
+
+# Two ATS-safe layouts. Both are single-column, standard-font, no table/photo/icon/text-box,
+# and are parsed identically by keyword scanners; only the visual accent differs.
+TEMPLATE_STYLES = {
+    "classic": {
+        "label": "Classic ATS (Arial, warm accent)",
+        "font": "Arial",
+        "accent": (190, 82, 28),
+        "accent_hex": "#B94F1A",
+        "name_size": 20,
+        "headline_size": 11,
+        "heading_size": 10,
+        "body_size": 9.1,
+        "rule_color": "B8B8B8",
+        "rule_size": "5",
+        "margin": 0.62,
+        "contact_inline": False,
+    },
+    "professional": {
+        "label": "Professional ATS (Calibri, navy accent)",
+        "font": "Calibri",
+        "accent": (31, 58, 95),
+        "accent_hex": "#1F3A5F",
+        "name_size": 19,
+        "headline_size": 10.5,
+        "heading_size": 9.8,
+        "body_size": 9.4,
+        "rule_color": "1F3A5F",
+        "rule_size": "8",
+        "margin": 0.7,
+        "contact_inline": True,
+    },
+}
+
+
+def template_style(name: str | None) -> dict:
+    return TEMPLATE_STYLES.get((name or "classic").lower().strip(), TEMPLATE_STYLES["classic"])
 
 
 @dataclass(frozen=True)
@@ -131,7 +216,7 @@ SKILL_RULES = [
     SkillRule("Specific SQL platform", ("mysql", "postgresql", "postgres", "sql server", "oracle sql"), 0.55, "The resume supports SQL generally but does not name this specific database platform.", ("SQL",), 3),
     SkillRule("Tableau", ("tableau",), 1.0, "Tableau is stated in the supplied resume.", ("Tableau",), 3),
     SkillRule("R", ("r programming", "r language", "rstudio", "dplyr", "ggplot2", "tidyverse"), 1.0, "R, dplyr, ggplot2 and tidyverse are stated in the supplied resume.", ("R",), 3),
-    SkillRule("Python", ("python", "pandas", "numpy", "matplotlib", "seaborn"), 0.0, "Python is not stated in the supplied PDF resume, so the engine does not add it.", (), 4),
+    SkillRule("Python", ("python", "pandas", "numpy", "matplotlib", "seaborn"), 0.0, "Python is not stated in the supplied PDF resume, so the engine does not add it. The public portfolio mentions Python/Pandas for cleaning and automation - add it to the base profile only once you can defend it in an interview.", (), 4),
     SkillRule("Data cleaning & quality", ("data cleaning", "data cleansing", "clean data", "data quality", "quality checks", "data validation", "validate data", "reconciliation"), 1.0, "Data discrepancy resolution, validation rules and data-quality results are stated in the resume.", ("Data Validation", "Data Quality"), 5),
     SkillRule("Data analysis & interpretation", ("data analysis", "data analytics", "analyze data", "analyse data", "data interpretation", "interpret data", "trends and patterns", "actionable insights", "business insights", "root cause analysis"), 1.0, "Analysis, root-cause work, trend interpretation and decision support are supported by the resume.", ("Exploratory Data Analysis (EDA)", "Statistical Analysis"), 5),
     SkillRule("Data visualization", ("data visualization", "data visualisation", "visualization", "visualisation", "charts", "graphs"), 1.0, "Data Visualization is stated in the resume and supported by dashboard work.", ("Data Visualization",), 4),
@@ -337,6 +422,19 @@ def _rank_items(items: Iterable[str], terms: Iterable[str]) -> list[str]:
     return sorted(items, key=rank, reverse=True)
 
 
+def _natural_label(label: str) -> str:
+    """Keep product names capitalised, lowercase generic capability labels in prose."""
+    generic = {"dashboards", "dashboard development", "data cleaning & quality",
+               "data cleaning and quality", "reporting", "performance reporting", "data visualisation",
+               "data visualization", "exploratory data analysis", "statistical analysis", "etl processes",
+               "database management", "regression analysis", "data validation", "data quality",
+               "technical documentation", "stem background", "specific sql platform", "bi reporting tools"}
+    value = label.strip()
+    if value.lower() in generic:
+        value = value.lower().replace(" development", "")
+    return value
+
+
 def _clean_title(title: str) -> str:
     value = _normalize(title)[:120] or "Data Analyst"
     value = re.sub(r"\b(fresher|freshers)\b", "", value, flags=re.I)
@@ -344,7 +442,33 @@ def _clean_title(title: str) -> str:
     return value or "Data Analyst"
 
 
-def build_resume_payload(job_title: str, company: str, description: str, analysis: dict | None = None) -> dict:
+def rank_portfolio_projects(job_title: str, description: str = "", limit: int = 2) -> list[dict]:
+    """Rank the published portfolio case studies against a JD.
+
+    Ordering only: every project returned is a user-published claim with a linked
+    repository. The ranking decides what a recruiter reads first, never what is true.
+    """
+    hay = _normalize(f"{job_title} {description}").lower()
+    scored: list[tuple[int, int, dict]] = []
+    for index, project in enumerate(PORTFOLIO_PROJECTS):
+        hits = sum(1 for keyword in project["keywords"] if _contains(hay, keyword))
+        scored.append((hits, -index, project))
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    limit = max(0, min(limit, len(scored)))
+    selected = []
+    for hits, _, project in scored[:limit]:
+        selected.append({**project, "relevance_hits": hits})
+    return selected
+
+
+def build_resume_payload(
+    job_title: str,
+    company: str,
+    description: str,
+    analysis: dict | None = None,
+    template: str = "classic",
+    project_limit: int = 2,
+) -> dict:
     analysis = analysis or analyze_job(job_title, company, description)
     matched_rules = [item for item in analysis["requirements"] if item["status"] == "matched"]
     partial_rules = [item for item in analysis["requirements"] if item["status"] == "partial"]
@@ -361,7 +485,7 @@ def build_resume_payload(job_title: str, company: str, description: str, analysi
             priority_skills.append(skill)
     priority_skills = priority_skills[:30]
 
-    highlighted = [item["label"] for item in matched_rules[:6]]
+    highlighted = [_natural_label(item["label"]) for item in matched_rules[:6]]
     if not highlighted:
         highlighted = ["Advanced Excel", "Power BI", "SQL", "data validation", "performance reporting"]
     natural = ", ".join(highlighted[:-1]) + (f" and {highlighted[-1]}" if len(highlighted) > 1 else highlighted[0])
@@ -377,6 +501,7 @@ def build_resume_payload(job_title: str, company: str, description: str, analysi
         keep = 2 if index in (0, 2, 3) else min(4, len(ranked))
         tailored_experience.append({**role, "bullets": ranked[:keep]})
     project_bullets = _rank_items(PROJECT["bullets"], keyword_terms)[:4]
+    portfolio_projects = rank_portfolio_projects(job_title, description, limit=project_limit)
 
     return {
         "name": CONTACT["name"],
@@ -386,10 +511,13 @@ def build_resume_payload(job_title: str, company: str, description: str, analysi
         "skills": priority_skills,
         "experience": tailored_experience,
         "project": {**PROJECT, "bullets": project_bullets},
+        "portfolio_projects": portfolio_projects,
         "education": EDUCATION,
         "courses": COURSES,
         "languages": "English | Bengali | Hindi",
         "target_company": _normalize(company),
+        "template": template_style(template)["label"],
+        "template_key": (template or "classic").lower(),
         "profile_version": PROFILE_VERSION,
         "startek_dates": STARTEK_DATE_CORRECTION,
     }
@@ -404,7 +532,12 @@ def resume_plain_text(payload: dict) -> str:
     ]
     for role in payload["experience"]:
         lines.extend([f'{role["title"]} | {role["company"]} | {role["dates"]}', *role["bullets"]])
-    lines.extend(["PROJECTS", f'{payload["project"]["title"]} | {payload["project"]["dates"]}', *payload["project"]["bullets"], "EDUCATION"])
+    lines.extend(["PROJECTS", f'{payload["project"]["title"]} | {payload["project"]["dates"]}', *payload["project"]["bullets"]])
+    if payload.get("portfolio_projects"):
+        lines.append("SELECTED PORTFOLIO PROJECTS")
+        for project in payload["portfolio_projects"]:
+            lines.extend([f'{project["title"]} | {project["stack"]}', project["summary"], project["url"]])
+    lines.append("EDUCATION")
     for item in payload["education"]:
         lines.append(f'{item["degree"]} | {item["school"]} | {item["dates"]}')
     lines.extend(["CERTIFICATIONS & COURSES", *payload["courses"], "LANGUAGES", payload["languages"]])
@@ -479,29 +612,41 @@ def analyze_job(job_title: str, company: str, description: str) -> dict:
     return preliminary
 
 
-def build_docx(job_title: str, company: str, description: str) -> tuple[bytes, dict]:
+def build_docx(
+    job_title: str,
+    company: str,
+    description: str,
+    template: str = "classic",
+    project_limit: int = 2,
+    compact: bool = False,
+) -> tuple[bytes, dict]:
     from docx import Document
     from docx.enum.text import WD_ALIGN_PARAGRAPH
-    from docx.enum.section import WD_SECTION
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
     from docx.shared import Inches, Pt, RGBColor
 
     analysis = analyze_job(job_title, company, description)
-    data = build_resume_payload(job_title, company, description, analysis)
+    data = build_resume_payload(job_title, company, description, analysis, template=template, project_limit=project_limit)
+    style = template_style(template)
+    accent = RGBColor(*style["accent"])
+    font_name = style["font"]
+    margin = style["margin"] - (0.06 if compact else 0)
+    scale = 0.93 if compact else 1.0
+
     document = Document()
     section = document.sections[0]
-    section.top_margin = Inches(0.52); section.bottom_margin = Inches(0.52)
-    section.left_margin = Inches(0.62); section.right_margin = Inches(0.62)
+    section.top_margin = Inches(0.46 if compact else 0.52); section.bottom_margin = Inches(0.46 if compact else 0.52)
+    section.left_margin = Inches(margin); section.right_margin = Inches(margin)
     section.page_width = Inches(8.27); section.page_height = Inches(11.69)
 
     normal = document.styles["Normal"]
-    normal.font.name = "Arial"; normal.font.size = Pt(9.1)
-    normal.paragraph_format.space_after = Pt(2.2)
+    normal.font.name = font_name; normal.font.size = Pt(round(style["body_size"] * scale, 2))
+    normal.paragraph_format.space_after = Pt(round(2.2 * (0.75 if compact else 1.0), 2))
     normal.paragraph_format.line_spacing = 1.02
     for style_name in ("Title", "Heading 1", "Heading 2"):
-        style = document.styles[style_name]
-        style.font.name = "Arial"; style.font.color.rgb = RGBColor(32, 32, 32)
+        cell_style = document.styles[style_name]
+        cell_style.font.name = font_name; cell_style.font.color.rgb = RGBColor(32, 32, 32)
     document.core_properties.title = f'{data["name"]} - {data["headline"]}'
     document.core_properties.subject = f'Truthfully tailored resume for {company or job_title}'
     document.core_properties.author = data["name"]
@@ -509,28 +654,39 @@ def build_docx(job_title: str, company: str, description: str) -> tuple[bytes, d
 
     p = document.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r = p.add_run(data["name"]); r.bold = True; r.font.name = "Arial"; r.font.size = Pt(20)
+    r = p.add_run(data["name"]); r.bold = True; r.font.name = font_name; r.font.size = Pt(round(style["name_size"] * (0.92 if compact else 1.0)))
     p.paragraph_format.space_after = Pt(0)
     p = document.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r = p.add_run(data["headline"]); r.bold = True; r.font.size = Pt(11); r.font.color.rgb = RGBColor(190, 82, 28)
+    r = p.add_run(data["headline"]); r.bold = True; r.font.size = Pt(style["headline_size"]); r.font.color.rgb = accent
     p.paragraph_format.space_after = Pt(1)
-    p = document.add_paragraph(f'{CONTACT["phone"]} | {CONTACT["email"]} | {CONTACT["location"]}')
-    p.alignment = WD_ALIGN_PARAGRAPH.CENTER; p.paragraph_format.space_after = Pt(0)
-    p = document.add_paragraph(CONTACT["portfolio"]); p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    if style["contact_inline"]:
+        contact_line = f'{CONTACT["phone"]} | {CONTACT["email"]} | {CONTACT["location"]} | {CONTACT["linkedin"]}'
+        p = document.add_paragraph(contact_line)
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER; p.paragraph_format.space_after = Pt(0)
+        p = document.add_paragraph(f'{CONTACT["portfolio"]} | {CONTACT["github"]}')
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    else:
+        p = document.add_paragraph(f'{CONTACT["phone"]} | {CONTACT["email"]} | {CONTACT["location"]}')
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER; p.paragraph_format.space_after = Pt(0)
+        p = document.add_paragraph(f'{CONTACT["portfolio"]} | {CONTACT["linkedin"]}')
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
     def section_heading(text: str) -> None:
         paragraph = document.add_paragraph()
-        paragraph.paragraph_format.space_before = Pt(4); paragraph.paragraph_format.space_after = Pt(2)
-        run = paragraph.add_run(text.upper()); run.bold = True; run.font.size = Pt(10); run.font.color.rgb = RGBColor(190, 82, 28)
+        paragraph.paragraph_format.space_before = Pt(2.5 if compact else 4)
+        paragraph.paragraph_format.space_after = Pt(1.5 if compact else 2)
+        run = paragraph.add_run(text.upper()); run.bold = True; run.font.name = font_name
+        run.font.size = Pt(round(style["heading_size"] * scale, 2)); run.font.color.rgb = accent
         ppr = paragraph._p.get_or_add_pPr(); border = OxmlElement("w:pBdr"); bottom = OxmlElement("w:bottom")
-        bottom.set(qn("w:val"), "single"); bottom.set(qn("w:sz"), "5"); bottom.set(qn("w:space"), "1"); bottom.set(qn("w:color"), "B8B8B8")
+        bottom.set(qn("w:val"), "single"); bottom.set(qn("w:sz"), style["rule_size"])
+        bottom.set(qn("w:space"), "1"); bottom.set(qn("w:color"), style["rule_color"])
         border.append(bottom); ppr.append(border)
 
     def bullet(text: str) -> None:
         paragraph = document.add_paragraph(style="List Bullet")
         paragraph.paragraph_format.left_indent = Inches(0.18); paragraph.paragraph_format.first_line_indent = Inches(-0.14)
-        paragraph.paragraph_format.space_after = Pt(1.3)
+        paragraph.paragraph_format.space_after = Pt(0.8 if compact else 1.3)
         paragraph.add_run(text)
 
     def role_line(left: str, right: str) -> None:
@@ -552,6 +708,16 @@ def build_docx(job_title: str, company: str, description: str) -> tuple[bytes, d
     role_line(data["project"]["title"], data["project"]["dates"])
     for value in data["project"]["bullets"]:
         bullet(value)
+    if data["portfolio_projects"]:
+        section_heading("Selected Portfolio Projects")
+        for project in data["portfolio_projects"]:
+            role_line(project["title"], project["stack"])
+            bullet(project["summary"])
+            link = document.add_paragraph()
+            link.paragraph_format.left_indent = Inches(0.18)
+            link.paragraph_format.space_after = Pt(1.5)
+            link_run = link.add_run(project["url"]); link_run.font.size = Pt(7.6)
+            link_run.font.color.rgb = RGBColor(90, 90, 90)
     section_heading("Education")
     for item in data["education"]:
         role_line(f'{item["degree"]} - {item["school"]}', item["dates"])
@@ -565,7 +731,14 @@ def build_docx(job_title: str, company: str, description: str) -> tuple[bytes, d
     return output.getvalue(), analysis
 
 
-def build_pdf(job_title: str, company: str, description: str) -> tuple[bytes, dict]:
+def build_pdf(
+    job_title: str,
+    company: str,
+    description: str,
+    template: str = "classic",
+    project_limit: int = 2,
+    compact: bool = False,
+) -> tuple[bytes, dict]:
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_CENTER
     from reportlab.lib.pagesizes import A4
@@ -574,31 +747,40 @@ def build_pdf(job_title: str, company: str, description: str) -> tuple[bytes, di
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, ListFlowable, ListItem, KeepTogether
 
     analysis = analyze_job(job_title, company, description)
-    data = build_resume_payload(job_title, company, description, analysis)
+    data = build_resume_payload(job_title, company, description, analysis, template=template, project_limit=project_limit)
+    style = template_style(template)
+    accent = colors.HexColor(style["accent_hex"])
+    scale = 0.94 if compact else 1.0
+    gap = 8.4 if compact else 11
     output = io.BytesIO()
-    document = SimpleDocTemplate(output, pagesize=A4, leftMargin=14*mm, rightMargin=14*mm, topMargin=11*mm, bottomMargin=11*mm,
+    document = SimpleDocTemplate(output, pagesize=A4, leftMargin=14*mm, rightMargin=14*mm,
+                                 topMargin=gap*mm, bottomMargin=gap*mm,
                                  title=f'{data["name"]} - {data["headline"]}', author=data["name"])
     styles = getSampleStyleSheet()
-    body = ParagraphStyle("ResumeBody", parent=styles["BodyText"], fontName="Helvetica", fontSize=8.2, leading=10.1, spaceAfter=2.2)
-    small = ParagraphStyle("ResumeSmall", parent=body, fontSize=7.8, leading=9.4)
-    name_style = ParagraphStyle("ResumeName", parent=styles["Title"], fontName="Helvetica-Bold", fontSize=18, leading=20, alignment=TA_CENTER, spaceAfter=1)
-    headline_style = ParagraphStyle("Headline", parent=body, fontName="Helvetica-Bold", fontSize=10, leading=12, textColor=colors.HexColor("#B94F1A"), alignment=TA_CENTER, spaceAfter=1)
+    body = ParagraphStyle("ResumeBody", parent=styles["BodyText"], fontName="Helvetica", fontSize=round(8.2*scale, 2), leading=round(10.1*scale, 2), spaceAfter=round(2.2*scale, 2))
+    small = ParagraphStyle("ResumeSmall", parent=body, fontSize=round(7.8*scale, 2), leading=round(9.4*scale, 2))
+    link_style = ParagraphStyle("ResumeLink", parent=small, fontSize=round(7.2*scale, 2), leading=round(8.6*scale, 2), textColor=colors.HexColor("#5A5A5A"), spaceAfter=round(2*scale, 2))
+    name_style = ParagraphStyle("ResumeName", parent=styles["Title"], fontName="Helvetica-Bold", fontSize=round(18*(0.94 if compact else 1.0), 2), leading=20, alignment=TA_CENTER, spaceAfter=1)
+    headline_style = ParagraphStyle("Headline", parent=body, fontName="Helvetica-Bold", fontSize=round(10*scale, 2), leading=round(12*scale, 2), textColor=accent, alignment=TA_CENTER, spaceAfter=1)
     contact_style = ParagraphStyle("Contact", parent=small, alignment=TA_CENTER, spaceAfter=1)
-    heading = ParagraphStyle("Section", parent=body, fontName="Helvetica-Bold", fontSize=9.3, leading=11, textColor=colors.HexColor("#B94F1A"), spaceBefore=4, spaceAfter=2, borderWidth=0, borderPadding=0)
-    role_style = ParagraphStyle("Role", parent=body, fontName="Helvetica-Bold", fontSize=8.4, leading=10, spaceBefore=2, spaceAfter=0)
+    heading = ParagraphStyle("Section", parent=body, fontName="Helvetica-Bold", fontSize=round(9.3*scale, 2), leading=round(11*scale, 2), textColor=accent,
+                             spaceBefore=2.5 if compact else 4, spaceAfter=1.4 if compact else 2, borderWidth=0, borderPadding=0)
+    role_style = ParagraphStyle("Role", parent=body, fontName="Helvetica-Bold", fontSize=round(8.4*scale, 2), leading=round(10*scale, 2), spaceBefore=1.4 if compact else 2, spaceAfter=0)
 
     def ptext(value: str) -> str:
         return html.escape(value).replace("&amp;", "&amp;")
     def bullets(values: Iterable[str]):
-        return ListFlowable([ListItem(Paragraph(ptext(value), small), leftIndent=8) for value in values], bulletType="bullet", start="circle", leftIndent=13, bulletFontSize=5, spaceAfter=1)
+        return ListFlowable([ListItem(Paragraph(ptext(value), small), leftIndent=8) for value in values], bulletType="bullet", start="\u2022", leftIndent=13, bulletFontSize=7, bulletColor=colors.HexColor("#333333"), spaceAfter=1)
     def section_title(value: str):
         return [Paragraph(ptext(value.upper()), heading), Spacer(1, 0.5*mm)]
 
+    contact_bits = [CONTACT["phone"], CONTACT["email"], CONTACT["location"], CONTACT["linkedin"]] if style["contact_inline"] else [CONTACT["phone"], CONTACT["email"], CONTACT["location"]]
+    links = f'{CONTACT["portfolio"]} | {CONTACT["github"]}' if style["contact_inline"] else CONTACT["portfolio"]
     story = [
         Paragraph(ptext(data["name"]), name_style),
         Paragraph(ptext(data["headline"]), headline_style),
-        Paragraph(ptext(f'{CONTACT["phone"]} | {CONTACT["email"]} | {CONTACT["location"]}'), contact_style),
-        Paragraph(ptext(CONTACT["portfolio"]), contact_style),
+        Paragraph(ptext(" | ".join(contact_bits)), contact_style),
+        Paragraph(ptext(links), contact_style),
     ]
     story += section_title("Professional Summary") + [Paragraph(ptext(data["summary"]), body)]
     story += section_title("Core Skills") + [Paragraph(ptext(" | ".join(data["skills"])), small)]
@@ -608,6 +790,14 @@ def build_pdf(job_title: str, company: str, description: str) -> tuple[bytes, di
         story.append(KeepTogether([Paragraph(line, role_style), bullets(role["bullets"])]))
     story += section_title("Projects")
     story.append(KeepTogether([Paragraph(f'<b>{html.escape(data["project"]["title"])}</b> | <i>{html.escape(data["project"]["dates"])}</i>', role_style), bullets(data["project"]["bullets"])]))
+    if data["portfolio_projects"]:
+        story += section_title("Selected Portfolio Projects")
+        for project in data["portfolio_projects"]:
+            story.append(KeepTogether([
+                Paragraph(f'<b>{html.escape(project["title"])}</b> | <i>{html.escape(project["stack"])}</i>', role_style),
+                Paragraph(ptext(project["summary"]), small),
+                Paragraph(ptext(project["url"]), link_style),
+            ]))
     story += section_title("Education")
     for item in data["education"]:
         story.append(Paragraph(f'<b>{html.escape(item["degree"])}</b> - {html.escape(item["school"])} | <i>{html.escape(item["dates"])}</i>', body))

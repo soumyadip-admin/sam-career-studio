@@ -30,6 +30,7 @@
       <a href="#radar">Live radar</a>
       <a href="#pipeline">Pipeline</a>
       <a href="#resume">Resume</a>
+      <a href="#factory">Factory</a>
       <a href="#projects">Projects</a>
       <a href="#roadmap">Roadmap</a>
       <a href="#skills">Skills</a>
@@ -203,9 +204,27 @@
       </div>
     </section>
 
+    <section id="factory" class="content-section section-wrap resume-factory">
+      <div class="section-heading">
+        <div><div class="section-index">04 / SCALE</div><h2>Resume <em>factory</em></h2><p>One ATS-safe resume for every job on the live radar. Each file is tailored to that posting's specification from your verified profile and public portfolio case studies, then audited for parser safety before it reaches your downloads folder.</p></div>
+        <div class="resume-source-badge"><span>INPUT</span><b>Live radar records</b><small>Verified profile · portfolio projects · no invented skills</small></div>
+      </div>
+      <div class="factory-controls glass">
+        <label>Resume template<select id="factoryTemplate"><option value="classic">Classic ATS · Arial</option><option value="professional">Professional ATS · Calibri</option></select></label>
+        <label>Location focus<select id="factoryLocation"><option value="preferred">All preferred locations</option><option value="kolkata">Kolkata</option><option value="bengaluru">Bengaluru</option><option value="hyderabad">Hyderabad</option><option value="remote">Remote</option><option value="other-india">Other India</option></select></label>
+        <label>Jobs to cover<select id="factoryLimit"><option value="6">6 jobs</option><option value="12" selected>12 jobs</option><option value="20">20 jobs</option><option value="40">40 jobs</option></select></label>
+        <label>Bundle format<select id="factoryFormat"><option value="both">DOCX + PDF</option><option value="pdf">PDF only</option><option value="docx">DOCX only</option></select></label>
+        <div class="factory-actions"><button class="btn btn-secondary" id="factoryRefresh" type="button">Reload live jobs</button><button class="btn btn-primary" id="factoryBundle" type="button">Download every resume as ZIP</button></div>
+      </div>
+      <div class="result-meta"><span id="factoryMeta">Loading current radar jobs…</span><span id="factoryProfileNote"><i class="signal-dot"></i> Gaps are reported, never written into a resume</span></div>
+      <div class="factory-grid" id="factoryGrid"><div class="factory-card skeleton-card"></div><div class="factory-card skeleton-card"></div><div class="factory-card skeleton-card"></div></div>
+      <div class="factory-detail glass" id="factoryDetail" hidden></div>
+      <p class="factory-footnote">Readiness percentages are deterministic profile-vs-JD diagnostics, not employer ATS scores. Nothing is submitted to an employer, and no ATS pass or interview can be guaranteed. Verify each live posting before applying.</p>
+    </section>
+
     <section id="projects" class="content-section section-wrap">
       <div class="section-heading">
-        <div><div class="section-index">04 / BUILD</div><h2>Enterprise project <em>lab</em></h2><p>Sixteen interview-ready blueprints from fundamentals to production architecture.</p></div>
+        <div><div class="section-index">05 / BUILD</div><h2>Enterprise project <em>lab</em></h2><p>Sixteen interview-ready blueprints from fundamentals to production architecture.</p></div>
         <div class="project-legend"><span><i class="dot basic"></i> Foundation</span><span><i class="dot intermediate"></i> Intermediate</span><span><i class="dot advanced"></i> Advanced</span></div>
       </div>
       <div class="project-grid" id="projectGrid"><div class="project-card skeleton-card"></div><div class="project-card skeleton-card"></div></div>
@@ -218,7 +237,7 @@
 
     <section id="roadmap" class="content-section section-wrap">
       <div class="section-heading">
-        <div><div class="section-index">05 / TRANSITION</div><h2>Data Analyst <em>roadmap</em></h2><p>A complete domain-change path from BPO operations experience to evidence-backed analytics work.</p></div>
+        <div><div class="section-index">06 / TRANSITION</div><h2>Data Analyst <em>roadmap</em></h2><p>A complete domain-change path from BPO operations experience to evidence-backed analytics work.</p></div>
         <div class="roadmap-progress"><div><strong id="roadmapPercent">0%</strong><small id="roadmapCount">0 of 0 complete</small></div><span><i id="roadmapBar"></i></span></div>
       </div>
       <div class="roadmap-priority glass"><b>YOUR TRANSFERABLE ADVANTAGE</b><p>Use your operations, SLA, AHT, WFM and stakeholder experience as business context—but prove the domain change with SQL, Power BI, Excel, Python and portfolio evidence. Do not present BPO process work as the target role.</p></div>
@@ -228,7 +247,7 @@
 
     <section id="skills" class="content-section section-wrap">
       <div class="section-heading">
-        <div><div class="section-index">06 / SHARPEN</div><h2>Skills mastery <em>matrix</em></h2><p>Adjust self-assessments as evidence grows. Changes save immediately.</p></div>
+        <div><div class="section-index">07 / SHARPEN</div><h2>Skills mastery <em>matrix</em></h2><p>Adjust self-assessments as evidence grows. Changes save immediately.</p></div>
         <div class="readiness-ring"><span id="readinessValue">—</span><small>readiness</small></div>
       </div>
       <div class="skill-grid" id="skillGrid"></div>
@@ -236,7 +255,7 @@
 
     <section id="interview" class="content-section section-wrap split-section">
       <div class="interview-panel glass">
-        <div class="section-index">07 / PRACTICE</div>
+        <div class="section-index">08 / PRACTICE</div>
         <h2>Technical interview <em>simulator</em></h2>
         <div class="sim-controls"><select id="interviewCategory"><option value="">All domains</option><option>SQL</option><option>Power BI</option><option>WFM</option><option>Python</option><option>Analytics</option><option>Architecture</option><option>Behavioral</option></select><select id="interviewDifficulty"><option value="">All levels</option><option>Intermediate</option><option>Advanced</option></select></div>
         <div class="question-card" id="questionCard">
@@ -248,7 +267,7 @@
       </div>
 
       <div id="ats" class="ats-panel glass">
-        <div class="section-index">08 / QUICK CHECK</div>
+        <div class="section-index">09 / QUICK CHECK</div>
         <h2>ATS resume <em>matcher</em></h2>
         <p>Paste a real job description. The score is transparent keyword coverage—not a fake recruiter prediction.</p>
         <label>Target job title<input id="atsTitle" placeholder="e.g. Workforce Management Analyst"></label>

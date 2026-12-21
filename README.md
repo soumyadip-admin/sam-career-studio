@@ -20,8 +20,38 @@ A responsive, source-aware career command center for **Soumyadip Sarkar (Sam)**.
 - **Daily project inspiration signal** from recently updated public GitHub repositories.
 - **Persistent SQLite data:** profile, jobs, live results, portals, roles, projects, trends, skills, interview Q&A and scan runs.
 - **Evidence-first Resume Studio:** paste a real JD, compare supported/partial/missing requirements, and download a single-column DOCX or PDF tailored only from the supplied resume. Startek is corrected to Dec 2025–Sep 2026.
+- **Resume Factory — one ATS resume per live radar job:** every current shortlist record gets its own tailored DOCX/PDF built from the same verified profile, a matching engine that reorders only supported evidence, portfolio projects ranked to that posting, an automatic one-page compaction pass, and a parser audit of every generated file.
 - **Skills sliders, interview simulator, CSV export and JD-specific ATS-style analysis** with an analysis fingerprint, scoring version, weighted breakdown and truth-safe evidence guidance.
 - Responsive layouts tested at desktop and 390px mobile widths.
+
+## Resume Factory (one resume per live job)
+
+The radar already finds the postings; the factory turns each of them into a submission-ready file.
+
+| Step | What happens |
+|---|---|
+| 1. Read the live record | Title, company, location, source, captured description and source URL come from `live_scraped_jobs` — the same rows the radar is showing. |
+| 2. Detect the specification | The engine extracts explicit experience/education screens plus a controlled taxonomy of analytics requirements from that posting. |
+| 3. Match against evidence only | Each requirement is marked *matched*, *partial* or *gap* against the supplied PDF resumes plus the public portfolio case studies. |
+| 4. Rank, do not invent | Supported skills and existing bullets are reordered and rephrased; the two most relevant portfolio projects are promoted; a gap never becomes a claim. |
+| 5. Render | Two ATS-safe single-column templates (`classic` Arial, `professional` Calibri), A4, standard headings, no tables, images, icons or text boxes. A compaction pass guarantees a clean one-page result instead of a two-line second page. |
+| 6. Audit the output | Every file is reopened and checked: valid container, page count, headings, machine-readable contact, corrected Startek dates (Dec 2025 – Sep 2026), standard fonts, supported-keyword visibility and zero leaked gap skills. |
+| 7. Deliver | Single-file DOCX/PDF from the radar card, or one ZIP containing every resume, its captured JD, its JSON analysis, `ats-audit.csv` and `START_HERE.md`. |
+
+Honesty rules that the factory inherits and the tests enforce:
+
+- No missing skill, employer, degree, date or metric is ever added to a resume.
+- A posting whose captured description is too thin is still processed, but the UI labels it and the ZIP `analysis.json` records `thin_description: true`; the full JD should be re-run through the Resume Studio before applying.
+- Readiness percentages are deterministic profile-vs-JD diagnostics, not employer ATS scores, and no ATS pass or interview is guaranteed.
+
+### Resume Factory API
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/resume/factory/jobs` | Live jobs with per-posting readiness, matched/partial/gap evidence and template options |
+| `GET /api/resume/factory/job/{id}` | Full analysis plus the ATS parser audit for one posting, without downloading |
+| `POST /api/resume/factory/download` | One tailored DOCX or PDF for a single live job (`job_id`, `file_format`, `template`) |
+| `POST /api/resume/factory/bundle` | ZIP of tailored resumes with JDs, analyses, `ats-audit.csv` and an index |
 
 ## Data-integrity policy
 
@@ -119,6 +149,10 @@ chmod +x start.sh
 | `POST /api/ats_match` | Truth-safe JD keyword coverage |
 | `POST /api/resume/analyze` | Resume/JD evidence and gap analysis |
 | `POST /api/resume/download` | Generate protected DOCX or PDF resume download |
+| `GET /api/resume/factory/jobs` | Live radar jobs with tailored-resume readiness and gaps |
+| `GET /api/resume/factory/job/{id}` | Per-job analysis plus ATS parser audit |
+| `POST /api/resume/factory/download` | One ATS resume for one live job |
+| `POST /api/resume/factory/bundle` | ZIP of every resume plus JDs and the audit sheet |
 | `GET /api/export/jobs.csv` | Download pipeline CSV |
 
 Interactive API documentation is available at `http://127.0.0.1:8000/docs`.
@@ -130,7 +164,8 @@ career_engine/
 ├── init_db.py             # schema, profile and seed content
 ├── scanner.py             # public-source adapters and hourly scanner
 ├── server.py              # FastAPI backend and scheduler
-├── resume_engine.py       # truthful JD analysis and DOCX/PDF generation
+├── resume_engine.py       # truthful JD analysis, portfolio ranking, two ATS templates
+├── resume_factory.py      # live job → tailored files, parser audit, ZIP bundle
 ├── career_engine.db       # persisted SQLite database
 ├── templates/index.html   # complete single-page frontend
 ├── static/
