@@ -50,6 +50,14 @@ class AutomationLogicTests(unittest.TestCase):
         cls.job_a = _seed(cls.con, 901, "MIS Executive", "a.recruiter@test.example")
         cls.job_b = _seed(cls.con, 902, "BI Analyst", "b.recruiter@test.example")
 
+    def setUp(self):
+        # Each test starts from a clean outreach log: an address that was already emailed
+        # is excluded from the queue for good, so leftovers would make the queue order flaky.
+        con = sqlite3.connect(DB_PATH)
+        con.execute("DELETE FROM outreach_emails WHERE job_id IN (?,?)", (self.job_a, self.job_b))
+        con.commit()
+        con.close()
+
     @classmethod
     def tearDownClass(cls):
         con = sqlite3.connect(DB_PATH)

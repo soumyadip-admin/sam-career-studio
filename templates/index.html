@@ -357,14 +357,20 @@
     <section id="desk" class="content-section section-wrap desk-section">
       <div class="section-heading">
         <div><div class="section-index">08 / AI DESK</div><h2>Leads, replies and an <em>assistant</em></h2><p>It finds the addresses employers actually publish, watches your inbox read-only for what came back, and answers your questions from those records — never from guesswork.</p></div>
-        <div class="resume-source-badge"><span>ASSISTANT ENGINE</span><b id="deskEngine">Checking…</b><small id="deskEngineNote">Grounded in your own rows</small></div>
+        <div class="resume-source-badge desk-badge"><span>ASSISTANT ENGINE</span><b id="deskEngine">Checking…</b><small id="deskEngineNote">Grounded in your own rows</small>
+          <button class="btn btn-ghost btn-small" id="testKey" type="button">Test key</button>
+        </div>
       </div>
 
       <div class="desk-grid">
         <div class="assistant-panel glass">
-          <div class="panel-title"><div><span>ASK ANYTHING</span><h3>Your hiring desk, in plain English</h3></div><span class="compose-count" id="deskTotals"></span></div>
+          <div class="panel-title">
+            <div><span>ASK ANYTHING</span><h3>Your hiring desk, in plain English</h3></div>
+            <div class="desk-head-tools"><span class="compose-count" id="deskTotals"></span>
+              <button class="btn btn-ghost btn-small" id="deskNewChat" type="button">New chat</button></div>
+          </div>
           <div class="assistant-log" id="assistantLog">
-            <div class="assistant-msg bot"><b>AI desk</b><p>Ask me what you sent, who replied and what they said, which addresses were found, who is in tomorrow's batch, or what to do today. Every answer lists the rows it came from.</p></div>
+            <div class="assistant-msg bot"><b>AI desk</b><p>Ask about the emails that went out, what each recruiter replied, the addresses this desk discovered, tomorrow's batch, interview prep, or what to do today. Every answer cites the rows it used, and follow-up questions appear underneath.</p></div>
           </div>
           <div class="assistant-chips" id="assistantChips"></div>
           <form class="assistant-form" id="assistantForm">
@@ -372,6 +378,7 @@
             <button class="btn btn-primary" type="submit" id="assistantSend">Ask</button>
           </form>
           <p class="kind-help" id="assistantNote">Built-in engine: deterministic answers from your records. Add GEMINI_API_KEY or OPENAI_API_KEY for free-form answers.</p>
+          <p class="kind-help desk-stats" id="deskStats"></p>
         </div>
 
         <div class="desk-side">
