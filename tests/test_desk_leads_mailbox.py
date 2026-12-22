@@ -332,6 +332,14 @@ class DeskApiTests(unittest.TestCase):
         recruiter_leads.ensure_schema(cls.con)
         mailbox.ensure_schema(cls.con)
         cls.job_id = _seed(cls.con, 981, "MIS Executive", "careers@deskapi.example", "api@deskapi.example", score=95)
+        # Seed one lead so the approve/reject contract has something deterministic to work on.
+        cls.con.execute("""INSERT INTO recruiter_leads(email,domain,company,job_id,source_kind,source_url,evidence,
+                              kind,score,status,reason,discovered_at,updated_at)
+                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        ("careers@deskapi.example", "deskapi.example", "Desk Test 981", cls.job_id,
+                         "job_description", "https://example.com/deskapi", "Send your CV to careers@deskapi.example.",
+                         "hiring mailbox", 100, "new", "", NOW, NOW))
+        cls.con.commit()
 
     @classmethod
     def tearDownClass(cls):

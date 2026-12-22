@@ -1414,20 +1414,26 @@ async function loadSending() {
     $('#sendMeterFill').style.width = `${pct}%`;
     $('#sendMeterText').textContent =
       `${data.sent_today} of ${data.cap} sent today · ${data.remaining_today} left · ${data.queue_size} queued`;
+    const discovery = data.last_discovery_at
+      ? `discovery read ${data.last_discovery_scanned} posting(s), found ${data.last_discovery_found}`
+      : 'discovery has not run yet';
     $('#sendMetaLine').innerHTML = [
       `<span>${data.configured ? 'SMTP ready' : 'SMTP missing'}</span>`,
       `<span>${data.in_window ? 'inside window' : 'outside window'}</span>`,
       `<span>${esc(data.window)}</span>`,
       `<span>${data.auto_enabled ? 'automation on' : 'automation off'}</span>`,
+      `<span>${esc(discovery)}</span>`,
+      `<span>${data.scheduler_started ? 'in-app loop running' : 'in-app loop idle'}</span>`,
     ].join('');
     $('#sendBlockers').innerHTML = (data.blockers || []).map(item => `
       <li class="${item.blocking ? 'blocking' : 'soft'}"><b>${esc(item.message)}</b><span>${esc(item.fix)}</span></li>`).join('')
       || `<li class="soft"><b>Nothing is blocking today’s batch.</b><span>The tick sends inside the window, capped at 20 a day.</span></li>`;
-    const tick = data.last_tick_at ? new Date(data.last_tick_at).toLocaleString() : 'not run yet from this deployment';
+    const tick = data.last_tick_at ? new Date(data.last_tick_at).toLocaleString() : 'never on this deployment';
     const lastRun = data.last_run;
+    const source = data.last_tick_source ? ` (via ${data.last_tick_source})` : '';
     $('#sendTickNote').textContent = lastRun
-      ? `Last batch ${lastRun.run_on ? lastRun.run_on : ''}: ${lastRun.sent} sent, ${lastRun.skipped} skipped, ${lastRun.failed} failed. Last tick: ${tick}.`
-      : `No batch has run yet. Last tick: ${tick}.`;
+      ? `Last batch ${lastRun.run_on || ''}: ${lastRun.sent} sent, ${lastRun.skipped} skipped, ${lastRun.failed} failed. Last tick ${tick}${source}.`
+      : `No batch has run yet on this deployment. Last tick ${tick}${source}.`;
   } catch (error) {
     $('#sendState').textContent = 'Unavailable';
     $('#sendTickNote').textContent = error.message;

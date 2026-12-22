@@ -415,6 +415,8 @@ def _run_discovery(con: sqlite3.Connection) -> dict:
         import recruiter_leads as leads
         result = leads.run(con)
         _set_kv(con, "leads_last_run", _now().isoformat())
+        _set_kv(con, "leads_last_scanned", str(result.get("jobs_scanned") or 0))
+        _set_kv(con, "leads_last_found", str(result.get("leads_new") or 0))
         return {"ran": True, "message": result.get("message"), "leads_new": result.get("leads_new"),
                 "jobs_scanned": result.get("jobs_scanned")}
     except Exception as error:  # noqa: BLE001 - a failed crawl must not kill the day
@@ -448,6 +450,9 @@ def _sync_mailbox(con: sqlite3.Connection) -> dict:
 # ---------------------------------------------------------------------------
 # The daily loop: discover addresses, read replies, send the capped batch
 # ---------------------------------------------------------------------------
+# The cron tick and the in-app scheduler can fire at the same moment. One lock means
+# only one pass can be inside the send path, so the two can never add up past the cap.
+_TICK_LOCK = threading.Lock()
 def diagnostics(con: sqlite3.Connection) -> dict:
     """Plain-language answer to "why has nothing been sent?" with the exact fix."""
     config = settings(con)
@@ -463,11 +468,18 @@ def diagnostics(con: sqlite3.Connection) -> dict:
                     "(a 16-character Gmail App Password), then let it redeploy."),
         })
     if not queue:
+        scanned = _kv(con, "leads_last_scanned")
+        found = _kv(con, "leads_last_found")
+        detail = ""
+        if scanned:
+            detail = (f" Last discovery read {scanned} posting(s) and found {found or '0'} published "
+                      "address(es); most job posts never publish one.")
         blockers.append({
             "code": "empty_queue", "blocking": True,
-            "message": "No posting in the queue has a verified recruiter address yet.",
-            "fix": ("Press “Find addresses” in the AI desk — discovery stores only addresses a posting or an "
-                    "employer page publishes, and auto-approves hiring mailboxes."),
+            "message": ("No posting in the queue has a published recruiter address yet." + detail),
+            "fix": ("Press “Find addresses” on the AI desk — it keeps only addresses a posting or an employer "
+                    "career page actually publishes. Every posting without one is listed as “no address found” "
+                    "in its report, so nothing is guessed."),
         })
     if not config["auto_enabled"]:
         blockers.append({"code": "automation_off", "blocking": True,
@@ -483,6 +495,8 @@ def diagnostics(con: sqlite3.Connection) -> dict:
                          "fix": "Nothing more is sent today — this is the 20/day safety cap."})
     last_run = (report(con, limit=1) or [None])[0]
     last_tick = _kv(con, "last_tick_at")
+    last_tick_source = _kv(con, "last_tick_source")
+    leads_last_run = _kv(con, "leads_last_run")
     return {
         "configured": target["configured"],
         "smtp": {"user": target.get("user") or "", "host": target.get("host") or "",
@@ -498,6 +512,11 @@ def diagnostics(con: sqlite3.Connection) -> dict:
         "auto_enabled": config["auto_enabled"],
         "last_run": last_run,
         "last_tick_at": last_tick,
+        "last_tick_source": last_tick_source,
+        "last_discovery_at": leads_last_run,
+        "last_discovery_scanned": int(_kv(con, "leads_last_scanned") or 0),
+        "last_discovery_found": int(_kv(con, "leads_last_found") or 0),
+        "scheduler_started": _scheduler_started,
         "blockers": blockers,
         "ready": not any(item["blocking"] for item in blockers),
     }
@@ -506,7 +525,7 @@ def diagnostics(con: sqlite3.Connection) -> dict:
 
 def daily_tick(con: sqlite3.Connection, per_run: int = 4, discover: bool = True,
                mailbox: bool = True, send: bool = True, dry_run: bool = False,
-               force_window: bool = False, gap_seconds: int = 0) -> dict:
+               force_window: bool = False, gap_seconds: int = 0, source: str = "scheduler") -> dict:
     """One idempotent pass of the whole loop: find addresses, read replies, send a slice.
 
     Safe to call every 15 minutes from an external cron (the free Render instance
@@ -517,7 +536,24 @@ def daily_tick(con: sqlite3.Connection, per_run: int = 4, discover: bool = True,
     ensure_schema(con)
     started = _now().isoformat()
     local = _ist()
-    result: dict = {"started_at": started, "per_run": per_run, "discovery": None, "mailbox": None, "batch": None}
+    if not _TICK_LOCK.acquire(blocking=False):
+        return {"ran": False, "started_at": started, "source": source, "busy": True,
+                "message": "another pass is already running — nothing sent this time",
+                "discovery": None, "mailbox": None, "batch": None,
+                "diagnostics": diagnostics(con)}
+    try:
+        return _daily_tick_locked(con, per_run=per_run, discover=discover, mailbox=mailbox, send=send,
+                                  dry_run=dry_run, force_window=force_window, gap_seconds=gap_seconds,
+                                  source=source, started=started, local=local)
+    finally:
+        _TICK_LOCK.release()
+
+
+def _daily_tick_locked(con: sqlite3.Connection, *, per_run: int, discover: bool, mailbox: bool, send: bool,
+                       dry_run: bool, force_window: bool, gap_seconds: int, source: str,
+                       started: str, local: datetime) -> dict:
+    result: dict = {"ran": True, "started_at": started, "per_run": per_run, "source": source,
+                    "discovery": None, "mailbox": None, "batch": None}
     if discover and (force_window or _discovery_due(con, local)):
         result["discovery"] = _run_discovery(con)
     if mailbox and _mailbox_due(con, local):
@@ -540,6 +576,7 @@ def daily_tick(con: sqlite3.Connection, per_run: int = 4, discover: bool = True,
     result["finished_at"] = _now().isoformat()
     result["diagnostics"] = diagnostics(con)
     _set_kv(con, "last_tick_at", result["finished_at"])
+    _set_kv(con, "last_tick_source", source)
     try:
         _set_kv(con, "last_tick_report", json.dumps({
             "at": result["finished_at"],
@@ -583,19 +620,23 @@ def start_scheduler(get_connection, hour: int = 10, poll_seconds: int = 900) -> 
         _scheduler_started = True
 
     def loop() -> None:
+        # A free host wakes on a request; run the first pass almost immediately so a
+        # wake actually sends instead of waiting a full poll interval.
+        delay = 20
         while True:
+            time.sleep(delay)
+            delay = poll_seconds
             try:
                 con = get_connection()
                 try:
                     ensure_schema(con)
                     local = _ist()
                     if local.hour >= hour:
-                        daily_tick(con, per_run=4)
+                        daily_tick(con, per_run=4, source="scheduler")
                 finally:
                     con.close()
             except Exception:
                 pass
-            time.sleep(poll_seconds)
 
     threading.Thread(target=loop, name="outreach-scheduler", daemon=True).start()
     return True
