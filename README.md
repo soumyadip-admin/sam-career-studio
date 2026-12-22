@@ -138,8 +138,20 @@ meeting link.
 
 The **Cover letters** tab gives every live posting its own letter: read it in full, then download PDF, DOCX
 or TXT, copy it into a portal field, or jump straight to emailing it. `Download every letter (ZIP)` bundles
-all of them with an index CSV. Each letter is rebuilt from that posting's requirements, so no two are the
-same document.
+all of them with an index CSV.
+
+**How a letter is built** (`resume_render.cover_letter_body`). Three short paragraphs, 150–260 words:
+
+1. **Hook** — the role, the company, and the exact capabilities the posting asks for, plus one or two
+   verified numbers from the profile ("30% less manual reporting", "700,000+ records").
+2. **Proof** — one line per requirement, `On <requirement>, I <evidence sentence pulled from your own
+   resume>`. The requirement labels are the posting's, the evidence is yours, and nothing is invented.
+3. **Close** — what the hiring manager gets in the first 90 days for that role family, one honest line about
+   the single biggest gap, and a specific ask.
+
+Each letter carries a review verdict from `letter_problems()`: a letter fails if it contains a cliché
+("I am writing to express my interest", "team player", "perfect fit"…), runs past 300 words, drops under 120,
+or shows no measurable proof. The card shows that verdict, so a weak letter is labelled instead of hidden.
 
 ## AI desk: leads, replies and the assistant
 
@@ -278,6 +290,25 @@ in-app loop is alive — and for each blocker the exact fix, including "170 post
 address". The AI desk shows it as a meter with **Send the batch now** (ignores the window,
 never the cap), **Dry run** (says exactly what would go out, sends nothing) and **Refresh**.
 
+## Background check (why a panel can never sit on "Loading…")
+
+`GET /api/self-check` runs the same code each panel runs — database, schema, discovery counters, the four
+insight panels, cover letters (including the quality gate), the sending pipeline, the automation switch and
+the AI desk — and returns `PASS` / `WARN` / `FAIL` per path, with a timing and, when something is wrong, the
+exact fix. It is read-only: no email is sent and no row changes. The dashboard's **BACKGROUND CHECK** panel
+runs it on load and on demand.
+
+The browser side is built so a single bad response cannot freeze the page:
+
+* each loader is called through `Promise.allSettled`, so one failure never cancels the others;
+* each insight panel renders its own result — a failure shows `Could not load: <reason>` with a **Retry**
+  button instead of an eternal "Loading…";
+* every request has a 75-second deadline, so a hung connection fails loudly instead of hanging;
+* a watchdog replaces any placeholder still visible after 30 seconds with an explicit message and a retry;
+* static assets are versioned (`?v=…`) and the service worker uses stale-while-revalidate plus a one-time
+  reload when a new worker takes over — a stale cached `app.js` against fresh HTML was what left the panels
+  spinning before this.
+
 ## Data-integrity policy
 
 This app does not claim that all ten target portals are scraped.
@@ -379,6 +410,8 @@ chmod +x start.sh
 | `POST /api/resume/factory/download` | One ATS resume for one live job |
 | `POST /api/resume/factory/bundle` | ZIP of every resume plus JDs and the audit sheet |
 | `GET /api/export/jobs.csv` | Download pipeline CSV |
+| `GET /api/self-check` | Read-only background check of every panel's data path (PASS / WARN / FAIL + fix) |
+| `GET /api/cover-letters` | One letter per live posting, each with its quality review |
 
 Interactive API documentation is available at `http://127.0.0.1:8000/docs`.
 

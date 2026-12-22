@@ -350,3 +350,14 @@ footer{min-height:120px;border-top:1px solid var(--line);padding:35px clamp(20px
 .send-blockers li span{color:#8b8f95}
 .send-blockers li.blocking{border-color:rgba(239,108,100,.35);background:rgba(239,108,100,.05)}
 .send-blockers li.soft{border-color:rgba(82,213,154,.28);background:rgba(82,213,154,.04)}
+
+/* ---------------- Background check panel ---------------- */
+.selfcheck-head{margin:0 0 8px;font:8px var(--mono);letter-spacing:.06em;text-transform:uppercase}
+.insight-list .check-pass{color:var(--green)}
+.insight-list .check-warn{color:var(--orange2)}
+.insight-list .check-fail{color:var(--danger)}
+.selfcheck-head.check-pass{color:var(--green)}
+.selfcheck-head.check-warn{color:var(--orange2)}
+.selfcheck-head.check-fail{color:var(--danger)}
+#insightSelfcheck .btn{margin-top:10px}
+.letter-review{border-top:1px dashed var(--line);padding-top:6px;margin-top:6px}

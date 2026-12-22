@@ -13,7 +13,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
-  <link rel="stylesheet" href="/static/styles.css?v=2026.11.20-pwa.6">
+  <link rel="stylesheet" href="/static/styles.css?v=2026.12.21-audit.1">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -229,6 +229,9 @@
         <div class="insight-panel glass" id="insightGaps"><span class="insight-label">GAPS ACROSS YOUR LIVE JDS</span><p class="insight-empty">Loading…</p></div>
         <div class="insight-panel glass" id="insightReposts"><span class="insight-label">REPOST / GHOST CHECK</span><p class="insight-empty">Loading…</p></div>
         <div class="insight-panel glass" id="insightStack"><span class="insight-label">RESUME STACK</span><p class="insight-empty">Loading…</p></div>
+        <div class="insight-panel glass" id="insightSelfcheck"><span class="insight-label">BACKGROUND CHECK</span>
+          <p class="insight-empty">Checks every panel's data path, read-only. Nothing is sent.</p>
+          <button class="btn btn-secondary btn-small" id="runSelfCheck">Run background check</button></div>
       </div>
       <p class="factory-footnote">Readiness percentages are deterministic profile-vs-JD diagnostics, not employer ATS scores. Nothing is submitted to an employer, and no ATS pass or interview can be guaranteed. Verify each live posting before applying.</p>
     </section>
@@ -524,8 +527,8 @@
 
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
-  <script src="/static/three.min.js?v=2026.11.20-pwa.6"></script>
-  <script src="/static/scene.js?v=2026.11.20-pwa.6"></script>
-  <script src="/static/app.js?v=2026.11.20-pwa.6"></script>
+  <script src="/static/three.min.js?v=2026.12.21-audit.1"></script>
+  <script src="/static/scene.js?v=2026.12.21-audit.1"></script>
+  <script src="/static/app.js?v=2026.12.21-audit.1"></script>
 </body>
 </html>
