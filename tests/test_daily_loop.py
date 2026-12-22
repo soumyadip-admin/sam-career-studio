@@ -108,6 +108,25 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertTrue(diag["ready"], [item["message"] for item in diag["blockers"]])
         self.assertEqual(diag["remaining_today"], max(0, diag["cap"] - diag["sent_today"]))
 
+    def test_empty_queue_explains_what_discovery_saw(self):
+        con = sqlite3.connect(DB_PATH)
+        con.execute("INSERT INTO settings(key,value,updated_at) VALUES('leads_last_scanned','170',?) "
+                    "ON CONFLICT(key) DO UPDATE SET value='170'", (NOW,))
+        con.execute("INSERT INTO settings(key,value,updated_at) VALUES('leads_last_found','0',?) "
+                    "ON CONFLICT(key) DO UPDATE SET value='0'", (NOW,))
+        con.commit()
+        con.close()
+        previous = automation.settings(self.con)
+        automation.save_settings(self.con, min_score=1000)  # force an empty queue
+        try:
+            with patch.dict(os.environ, SMTP_ENV, clear=False):
+                diag = automation.diagnostics(self.con)
+        finally:
+            automation.save_settings(self.con, min_score=previous["min_score"])
+        blocker = next(item for item in diag["blockers"] if item["code"] == "empty_queue")
+        self.assertIn("170", blocker["message"], "the user must see how many postings were read")
+        self.assertIn("publish", blocker["fix"].lower())
+
     def test_outside_window_is_flagged_but_not_fatal_to_diagnostics(self):
         with patch.dict(os.environ, SMTP_ENV, clear=False):
             automation.save_settings(self.con, window_start="00:00", window_end="00:01")
@@ -203,13 +222,26 @@ class TickTests(unittest.TestCase):
         self.assertFalse(result["mailbox"]["ran"])
         self.assertIn("SMTP_USER", result["mailbox"]["error"])
 
-    def test_tick_records_its_timestamp_for_the_ui(self):
+    def test_tick_records_its_timestamp_and_caller_for_the_ui(self):
         with patch.dict(os.environ, SMTP_ENV, clear=False), \
                 patch.object(outreach, "send_smtp", side_effect=fake_smtp([])):
-            automation.daily_tick(self.con, per_run=1)
+            automation.daily_tick(self.con, per_run=1, source="cron")
         diag = automation.diagnostics(self.con)
         self.assertTrue(diag["last_tick_at"])
+        self.assertEqual(diag["last_tick_source"], "cron", "the UI must say what triggered the last pass")
         self.assertTrue(diag["last_run"], "the batch report must be queryable")
+        for key in ("scheduler_started", "last_discovery_at", "last_discovery_scanned", "last_discovery_found"):
+            self.assertIn(key, diag)
+
+    def test_a_second_pass_cannot_run_at_the_same_time(self):
+        automation._TICK_LOCK.acquire()
+        try:
+            result = automation.daily_tick(self.con, per_run=2, dry_run=True)
+        finally:
+            automation._TICK_LOCK.release()
+        self.assertFalse(result.get("ran", True))
+        self.assertTrue(result.get("busy"))
+        self.assertIn("already running", result["message"])
 
     def test_dry_pass_sends_nothing_real(self):
         with patch.dict(os.environ, SMTP_ENV, clear=False), \
@@ -366,6 +398,21 @@ class StateBackupTests(unittest.TestCase):
         check.execute("DELETE FROM outreach_emails WHERE to_email='tick.ledger@test.example'")
         check.commit()
         check.close()
+
+    def test_import_counts_only_rows_that_were_really_written(self):
+        ledger = self.client.get("/api/state/export?tables=recruiter_leads").json()
+        rows = ledger["tables"]["recruiter_leads"][:1]
+        if not rows:
+            self.skipTest("no leads in this database")
+        first = self.client.post("/api/state/import", json={"tables": {"recruiter_leads": rows}}).json()
+        second = self.client.post("/api/state/import", json={"tables": {"recruiter_leads": rows}}).json()
+        self.assertEqual(second["restored"]["recruiter_leads"], 0,
+                         "a duplicate email must not be counted as restored")
+        self.assertIn(first["restored"]["recruiter_leads"], (0, 1))
+
+    def test_head_probe_does_not_405(self):
+        response = self.client.head("/")
+        self.assertEqual(response.status_code, 200, "Render's port check probes HEAD /")
 
     def test_import_ignores_unknown_tables(self):
         response = self.client.post("/api/state/import",

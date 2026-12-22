@@ -242,23 +242,26 @@ read the inbox read-only over IMAP, classify each reply, pause follow-ups
 plus the per-pass slice decide the volume. `daily_tick()` in `outreach_automation.py` is the same code the
 in-process scheduler uses.
 
-**Why an external cron, not a background thread.** A free Render instance sleeps after 15 minutes of
-inactivity, which also resets its disk, so a daemon thread inside the app cannot be relied on. The workflow
-`.github/workflows/daily-outreach.yml` wakes the service five times a day (09:45 → 17:45 IST), and each wake
-runs one capped pass:
+**Why an external cron, not only a background thread.** A free Render instance sleeps after 15 minutes of
+inactivity, which also resets its disk, so a daemon thread inside the app cannot be relied on alone. Two
+mechanisms work together:
 
-| Time (IST) | What happens |
-| --- | --- |
-| 09:45, 11:45, 13:45, 15:45, 17:45 | wake → restore ledger → one pass of up to 4 emails → persist ledger |
+| Trigger | When | What it does |
+| --- | --- | --- |
+| `.github/workflows/daily-outreach.yml` | hourly, 02:00–13:00 UTC (07:30–18:30 IST) | wake → restore ledger → one pass of ≤3 emails → persist ledger |
+| in-app scheduler thread | ~20 s after every wake, then every 15 min | same pass, so a visit to the site also tops the day up |
 
-Five passes × 4 = the 20/day budget, spread across the working window. The cap is enforced from the send log,
-so a sixth pass cannot overshoot.
+The app — not the cron clock — decides what is inside the window and how much is left, so GitHub delaying a run
+by ten minutes simply moves the pass, it never breaks the rule. The cap is counted from the send log, so no
+combination of triggers can overshoot 20.
 
 **The send ledger survives restarts.** Because a free host can wipe the disk, the workflow keeps the important
-rows — `outreach_emails`, `recruiter_leads`, `email_replies`, `recruiter_contacts` — on an orphan branch
-`outreach-state` (`GET /api/state/export?tables=…` ➜ `POST /api/state/import`). Replaying them first is what
-stops the app emailing the same recruiter twice after a restart. Import never reuses the source ids, so a stale
-id cannot overwrite an unrelated row. With a persistent disk you can skip all of this: mount it and set
+rows — `outreach_emails`, `recruiter_leads`, `email_replies`, `recruiter_contacts` — as `state.json` on the
+`outreach-state` branch, published through the GitHub contents API (no git worktree tricks, so it cannot break
+the job). Each run reads it from `raw.githubusercontent.com`, replays it with `POST /api/state/import`, and
+writes the fresh copy back. Replaying first is what stops the app emailing the same recruiter twice after a
+restart. Import never reuses the source ids, drops a `job_id` that no longer exists, and counts only rows it
+really wrote. With a persistent disk you can skip all of this: mount it and set
 `DATABASE_PATH=/var/data/career_engine.db`.
 
 **Two secrets the workflow needs** (Settings → Secrets and variables → Actions):
@@ -269,8 +272,10 @@ id cannot overwrite an unrelated row. With a persistent disk you can skip all of
 | `APP_ACCESS_KEY` | the same value you set in Render → Environment |
 
 **Everything the tab tells you.** `GET /api/outreach/diagnostics` answers "why has nothing been sent?" in
-plain language: SMTP present or not, cap used, queue size, window, whether automation is on, the last batch, and
-for each blocker the exact fix. The AI desk shows it as a meter with **Send the batch now** (ignores the window,
+plain language: SMTP present or not, cap used, queue size, window, whether automation is on, the last batch,
+**who ran the last pass** (`cron` / `scheduler` / `manual`), what discovery last read and found, whether the
+in-app loop is alive — and for each blocker the exact fix, including "170 postings read, 0 of them publish an
+address". The AI desk shows it as a meter with **Send the batch now** (ignores the window,
 never the cap), **Dry run** (says exactly what would go out, sends nothing) and **Refresh**.
 
 ## Data-integrity policy

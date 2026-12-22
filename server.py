@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -287,6 +287,12 @@ def service_worker():
         media_type="application/javascript",
         headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
     )
+
+
+@app.head("/")
+def head_root():
+    """Render's port check probes HEAD /; answer it instead of logging a 405."""
+    return Response(status_code=200)
 
 
 @app.get("/api/health")
@@ -1836,7 +1842,8 @@ def cron_tick(payload: CronTickRequest = CronTickRequest()):
         outreach_auto.ensure_schema(con)
         result = outreach_auto.daily_tick(con, per_run=payload.per_run, discover=payload.discover,
                                           mailbox=payload.mailbox, send=payload.send,
-                                          dry_run=payload.dry_run, force_window=payload.force_window)
+                                          dry_run=payload.dry_run, force_window=payload.force_window,
+                                          source="cron")
     finally:
         con.close()
     return result
@@ -1860,7 +1867,7 @@ def outreach_send_now(per_run: int = 4, dry_run: bool = False):
     try:
         outreach_auto.ensure_schema(con)
         return outreach_auto.daily_tick(con, per_run=per_run, send=True, dry_run=dry_run, force_window=True,
-                                        discover=False, mailbox=True)
+                                        discover=False, mailbox=True, source="manual")
     finally:
         con.close()
 
@@ -1933,9 +1940,9 @@ def state_import(payload: StateImportRequest):
                     continue
                 verb = "INSERT OR REPLACE" if payload.replace else "INSERT OR IGNORE"
                 try:
-                    con.execute(f"{verb} INTO {table}({','.join(keys)}) VALUES({','.join('?' * len(keys))})",
-                                tuple(row[key] for key in keys))
-                    written += 1
+                    cursor = con.execute(f"{verb} INTO {table}({','.join(keys)}) VALUES({','.join('?' * len(keys))})",
+                                         tuple(row[key] for key in keys))
+                    written += max(0, cursor.rowcount if cursor.rowcount and cursor.rowcount > 0 else 0)
                 except sqlite3.Error:
                     continue
             restored[table] = written
