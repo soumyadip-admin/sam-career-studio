@@ -361,3 +361,4 @@ footer{min-height:120px;border-top:1px solid var(--line);padding:35px clamp(20px
 .selfcheck-head.check-fail{color:var(--danger)}
 #insightSelfcheck .btn{margin-top:10px}
 .letter-review{border-top:1px dashed var(--line);padding-top:6px;margin-top:6px}
+.selfcheck-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
