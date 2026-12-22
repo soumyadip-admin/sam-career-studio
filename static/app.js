@@ -1880,8 +1880,21 @@ async function loadSelfCheck(force = false) {
     panel.innerHTML = `<span class="insight-label">BACKGROUND CHECK</span>
       <p class="selfcheck-head check-${worst}">${data.passed}/${data.total} checks passed · ${esc(data.verdict)}</p>
       ${lines ? `<ul class="insight-list">${lines}</ul>` : `<p class="insight-empty">Every panel's data path answered. Nothing needs your attention.</p>`}
-      <button class="btn btn-secondary btn-small" id="runSelfCheck">Run again</button>`;
+      <div class="selfcheck-actions">
+        <button class="btn btn-secondary btn-small" id="runSelfCheck">Run again</button>
+        <button class="btn btn-ghost btn-small" id="copySelfCheck">Copy report</button>
+      </div>`;
     $('#runSelfCheck')?.addEventListener('click', () => loadSelfCheck(true));
+    $('#copySelfCheck')?.addEventListener('click', async () => {
+      // One click gives a report that can be pasted into a message without the access key in it.
+      const report = [`Sam Career Studio background check — ${new Date(data.run_at).toLocaleString()}`,
+        `${data.passed}/${data.total} passed · ${data.verdict}`,
+        ...(data.checks || []).filter(check => check.status !== 'PASS')
+          .map(check => `${check.status} · ${check.name} · ${check.detail}${check.fix ? ' · fix: ' + check.fix : ''}`),
+      ].join('\n');
+      try { await navigator.clipboard.writeText(report); toast('Report copied — paste it into the chat.'); }
+      catch { toast('Copy failed — select the text in the panel instead.', 'error'); }
+    });
   } catch (error) {
     panel.innerHTML = `<span class="insight-label">BACKGROUND CHECK</span>
       <p class="insight-empty">The check itself could not run: ${esc(error.message)}</p>
