@@ -97,16 +97,28 @@ function announceServerWake() {
   if (Date.now() - lastWakeNotice < 15000) return;
   lastWakeNotice = Date.now(); toast('Free server is waking up. Retrying automatically…', 'error');
 }
+const REQUEST_TIMEOUT_MS = 75000;
 async function fetchWithWakeRetry(url, options = {}, maxRetries = WAKE_RETRY_DELAYS.length) {
   let lastError = null;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    let timer = null;
+    const controller = new AbortController();
+    const requestOptions = {...options, signal: options.signal || controller.signal};
     try {
-      const response = await fetch(url, options);
+      // A request that never settles is worse than one that fails: the panel would sit on
+      // "Loading…" forever. Give every attempt a hard deadline and report it honestly.
+      timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      const response = await fetch(url, requestOptions);
       if (!TRANSIENT_SERVER_STATUS.has(response.status) || attempt === maxRetries) return response;
       lastError = new Error(`Temporary server response ${response.status}`);
     } catch (error) {
+      if (error.name === 'AbortError') {
+        throw new Error(`The server did not answer within ${Math.round(REQUEST_TIMEOUT_MS / 1000)} seconds. Reload the page or try again in a minute.`);
+      }
       lastError = error;
       if (!navigator.onLine || attempt === maxRetries) throw error;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
     announceServerWake(); await wait(WAKE_RETRY_DELAYS[Math.min(attempt, WAKE_RETRY_DELAYS.length - 1)]);
   }
@@ -183,7 +195,23 @@ async function registerPWA() {
   window.addEventListener('appinstalled', () => { deferredInstallPrompt = null; $('#installApp').hidden = true; toast('Sam Career Studio installed.'); });
   if (window.matchMedia('(display-mode: standalone)').matches) $('#installApp').hidden = true;
   if ('serviceWorker' in navigator) {
-    try { await navigator.serviceWorker.register('/sw.js', {scope:'/'}); }
+    // A cached old app.js running against fresh HTML leaves panels on "Loading…" forever.
+    // When a new worker takes over, reload once so markup and script always match.
+    let reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (reloading) return;
+      reloading = true;
+      location.reload();
+    });
+    try {
+      const registration = await navigator.serviceWorker.register('/sw.js', {scope:'/'});
+      registration.addEventListener('updatefound', () => {
+        const worker = registration.installing;
+        worker?.addEventListener('statechange', () => {
+          if (worker.state === 'installed' && navigator.serviceWorker.controller) worker.postMessage('SKIP_WAITING');
+        });
+      });
+    }
     catch (error) { console.warn('Service worker registration failed', error); }
   }
 }
@@ -800,21 +828,64 @@ async function loadFollowUps() {
     }));
   } catch { container.innerHTML = ''; }
 }
+const INSIGHT_PANELS = {
+  funnel: {selector: '#insightFunnel', label: 'APPLICATION FUNNEL'},
+  gaps: {selector: '#insightGaps', label: 'GAPS ACROSS YOUR LIVE JDS'},
+  reposts: {selector: '#insightReposts', label: 'REPOST / GHOST CHECK'},
+  stack: {selector: '#insightStack', label: 'RESUME STACK'},
+};
+function panelSkeleton(key, message) {
+  const panel = INSIGHT_PANELS[key];
+  const node = $(panel.selector);
+  if (!node) return;
+  node.innerHTML = `<span class="insight-label">${panel.label}</span><p class="insight-empty">${esc(message)}</p>`;
+}
+function panelFailure(key, error) {
+  const panel = INSIGHT_PANELS[key];
+  const node = $(panel.selector);
+  if (!node) return;
+  node.innerHTML = `<span class="insight-label">${panel.label}</span>
+    <p class="insight-empty">Could not load: ${esc(error.message || String(error))}</p>
+    <button class="btn btn-secondary btn-small insight-retry">Retry</button>`;
+  node.querySelector('.insight-retry')?.addEventListener('click', ev => {
+    ev.currentTarget.disabled = true;
+    ev.currentTarget.textContent = 'Retrying…';
+    loadInsights();
+  });
+}
 async function loadInsights() {
+  // One endpoint failing must never freeze the other three: each panel renders on its own result.
+  const jobs = {
+    funnel: () => api('/api/insights/funnel'),
+    gaps: () => api('/api/insights/gaps'),
+    reposts: () => api('/api/insights/reposts'),
+    stack: () => api('/api/resume/stack'),
+  };
+  const results = await Promise.allSettled(Object.keys(jobs).map(key => jobs[key]()));
+  const failed = [];
+  results.forEach((result, index) => {
+    const key = Object.keys(jobs)[index];
+    if (result.status === 'rejected') { failed.push(key); panelFailure(key, result.reason); }
+  });
+  const [funnel, gaps, reposts, stack] = results.map(result => result.status === 'fulfilled' ? result.value : null);
   try {
-    const [funnel, gaps, reposts, stack] = await Promise.all([
-      api('/api/insights/funnel'), api('/api/insights/gaps'), api('/api/insights/reposts'), api('/api/resume/stack'),
-    ]);
-    $('#insightFunnel').innerHTML = `<span class="insight-label">APPLICATION FUNNEL</span>
+    if (funnel) $('#insightFunnel').innerHTML = `<span class="insight-label">APPLICATION FUNNEL</span>
       <div class="funnel-row">${Object.entries(funnel.by_status || {}).map(([stage, count]) => `<div><b>${count}</b><small>${esc(stage)}</small></div>`).join('')}</div>
       <p class="insight-note">${funnel.applied ? `${funnel.interview_rate}% of applications reached interview · ${funnel.resume_versions && Object.keys(funnel.resume_versions).length} resume layouts used` : 'Move cards to Applied to start measuring your own funnel.'}</p>`;
-    $('#insightGaps').innerHTML = `<span class="insight-label">GAPS ACROSS YOUR LIVE JDS</span>
-      ${(gaps.gaps || []).length ? `<ul class="insight-list">${gaps.gaps.slice(0, 5).map(g => `<li><b>${esc(g.gap)}</b><span>${g.jobs}/${gaps.scanned_jobs} postings (${g.share}%) · ${esc(g.suggestion.task)}</span></li>`).join('')}</ul>` : '<p class="insight-empty">No repeated gap across the last 14 days.</p>'}`;
-    $('#insightReposts').innerHTML = `<span class="insight-label">REPOST / GHOST CHECK</span>
+  } catch (error) { panelFailure('funnel', error); }
+  try {
+    if (gaps) $('#insightGaps').innerHTML = `<span class="insight-label">GAPS ACROSS YOUR LIVE JDS</span>
+      ${(gaps.gaps || []).length ? `<ul class="insight-list">${gaps.gaps.slice(0, 5).map(g => `<li><b>${esc(g.gap)}</b><span>${g.jobs}/${gaps.scanned_jobs} postings (${g.share}%) · ${esc(g.suggestion.task)}</span></li>`).join('')}</ul>` : `<p class="insight-empty">${gaps.scanned_jobs ? `No gap repeats across the ${gaps.scanned_jobs} postings read in the last ${gaps.days} days.` : 'No live postings in the last 14 days yet — refresh the radar.'}</p>`}`;
+  } catch (error) { panelFailure('gaps', error); }
+  try {
+    if (reposts) $('#insightReposts').innerHTML = `<span class="insight-label">REPOST / GHOST CHECK</span>
       ${(reposts.items || []).length ? `<ul class="insight-list">${reposts.items.slice(0, 4).map(r => `<li><b>${esc(r.title)}</b><span>${esc(r.company)} · listed ${r.count}× on ${r.sources.join(', ')}</span></li>`).join('')}</ul>` : '<p class="insight-empty">No duplicate title + company pairs in the last 30 days.</p>'}`;
-    $('#insightStack').innerHTML = `<span class="insight-label">RESUME STACK</span>
+  } catch (error) { panelFailure('reposts', error); }
+  try {
+    if (stack) $('#insightStack').innerHTML = `<span class="insight-label">RESUME STACK</span>
       ${(stack.items || []).length ? `<ul class="insight-list">${stack.items.slice(0, 5).map(a => `<li><b>${esc(a.filename)}</b><span>${esc(a.job_title || '')} · ${esc(a.template)} · ${a.readiness || '—'}% · ${esc(a.file_format.toUpperCase())}</span></li>`).join('')}</ul>` : '<p class="insight-empty">Download a resume and it lands here with its fingerprint.</p>'}`;
-  } catch (error) { /* insights are secondary; keep the page usable */ }
+  } catch (error) { panelFailure('stack', error); }
+  if (failed.length) toast(`Background data: ${failed.join(', ')} did not load. Each panel says why.`, 'error');
 }
 
 
@@ -1002,15 +1073,21 @@ async function sendOutreach(saveOnly = false) {
 async function loadLetters() {
   const meta = $('#lettersMeta');
   meta.textContent = 'Writing letters for the current radar jobs…';
+  const slowNotice = setTimeout(() => { meta.textContent = 'Still writing letters — this can take a minute on the free server…'; }, 12000);
   try {
     const data = await api('/api/cover-letters?limit=12');
+    clearTimeout(slowNotice);
     state.letters = data.items || [];
     $('#lettersNote').innerHTML = `<i class="signal-dot"></i> ${esc((data.note || '').slice(0, 76))}…`;
     meta.textContent = `${data.count} letters from live postings · every letter is a separate draft`;
     renderLetters();
   } catch (error) {
+    clearTimeout(slowNotice);
     meta.textContent = 'Cover letters could not load: ' + error.message;
-    $('#letterGrid').innerHTML = `<div class="letter-card"><h3>No letters yet</h3><p class="company-name">Refresh the radar, then reload this tab.</p></div>`;
+    $('#letterGrid').innerHTML = `<div class="letter-card"><h3>No letters yet</h3>
+      <p class="company-name">${esc(error.message)}</p>
+      <button class="btn btn-secondary btn-small" id="lettersRetry">Try again</button></div>`;
+    $('#lettersRetry')?.addEventListener('click', loadLetters);
   }
 }
 function renderLetters() {
@@ -1023,6 +1100,7 @@ function renderLetters() {
     }
     return `<article class="letter-card" data-job="${item.job_id}">
       <header><div><h3>${esc(item.title || 'Role')}</h3><p class="company-name">${esc(item.company || '')} · ${esc(item.location || '')}</p></div><span class="letter-badge">${esc(item.layout)}</span></header>
+      <p class="company-name">Written for: ${esc((item.requirements || []).join(', ') || 'the posting\'s own wording')}</p>
       <div class="letter-preview">${esc(item.text)}</div>
       <div class="letter-actions">
         <button class="btn btn-primary btn-small letter-pdf" data-job="${item.job_id}">PDF</button>
@@ -1032,6 +1110,7 @@ function renderLetters() {
         <button class="btn btn-ghost btn-small letter-email" data-job="${item.job_id}">✉ Email this</button>
       </div>
       <p class="company-name">${item.words} words · ${esc(item.family_label || item.family || '')} · readiness ${item.readiness || '—'}%</p>
+      <p class="company-name letter-review">${(item.review || []).length ? 'Needs a look: ' + esc((item.review || []).join('; ')) : 'Checked: no clichés · quantified proof · mapped to this posting'}</p>
     </article>`;
   }).join('');
   $$('.letter-pdf').forEach(button => button.addEventListener('click', () => downloadLetter(Number(button.dataset.job), 'pdf', button)));
@@ -1723,6 +1802,7 @@ function bindEvents() {
     try { await requestAccessKey(); location.reload(); } catch (error) { toast(error.message, 'error'); }
   });
   $$('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d && d.id !== 'accessKeyModal') d.close(); }));
+  if (typeof IntersectionObserver === 'undefined') return;
   const observer = new IntersectionObserver(entries => entries.forEach(entry => { if(entry.isIntersecting) $$('#nav a').forEach(a=>a.classList.toggle('active',a.getAttribute('href')===`#${entry.target.id}`)); }), {rootMargin:'-30% 0px -60%'});
   $$('main section[id]').forEach(s=>observer.observe(s));
 }
@@ -1743,14 +1823,30 @@ async function preparePrivateAccess() {
   }
 }
 
+function safeBindEvents() {
+  // A stale cached app.js against newer HTML (or an old embedded browser) used to throw here
+  // and silently stop the whole boot, leaving every panel on "Loading…". Bind defensively.
+  try { bindEvents(); }
+  catch (error) { console.error('Event binding partially failed', error); toast('Some controls may not respond — reload the page once.', 'error'); }
+}
+async function runLoaders(loaders, tolerateFailure = true) {
+  const results = await Promise.allSettled(loaders.map(loader => loader()));
+  const failures = results.filter(result => result.status === 'rejected');
+  if (failures.length) {
+    console.error('Loaders failed', failures.map(failure => failure.reason));
+    if (!tolerateFailure) throw failures[0].reason;
+  }
+  return results;
+}
 async function initialize() {
-  bindEvents(); renderRoadmap();
+  safeBindEvents(); renderRoadmap();
   await registerPWA();
   try {
     await preparePrivateAccess();
-    await Promise.all([loadRoles(), loadMetrics(), loadPipeline(), loadProjects(), loadSkills(), loadQuestions(), loadTrends(), loadShortlist(), loadFactory(), loadFollowUps(), loadInsights(), loadOutreach(), loadLetters(), loadInterviews(), loadAutomation(), loadDesk()]);
-    await Promise.all([loadPortals(), loadLiveJobs()]);
-    const status = await api('/api/scraper/status');
+    await runLoaders([loadRoles, loadMetrics, loadPipeline, loadProjects, loadSkills, loadQuestions, loadTrends, loadShortlist, loadFactory, loadFollowUps, loadInsights, loadOutreach, loadLetters, loadInterviews, loadAutomation, loadDesk, loadSelfCheck]);
+    await runLoaders([loadPortals, loadLiveJobs]);
+    startLoadingWatchdog();
+    const status = await api('/api/scraper/status').catch(() => ({running: false}));
     if (status.running) {
       const watcher = setInterval(async () => { const s=await api('/api/scraper/status').catch(()=>({running:false})); await loadMetrics(); if(!s.running){clearInterval(watcher);await Promise.all([loadLiveJobs(),loadShortlist(),loadMetrics(),loadTrends(),loadProjects()]);toast('Initial source scan complete. Live jobs and shortlist updated.');}},4000);
     }
@@ -1768,6 +1864,49 @@ setInterval(() => {
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && navigator.onLine) Promise.all([loadMetrics(), loadLiveJobs(), loadShortlist()]).catch(()=>{});
 });
+
+/* ---------------- Background check ---------------- */
+const SELF_CHECK_TONE = {PASS: 'pass', WARN: 'warn', FAIL: 'fail'};
+async function loadSelfCheck(force = false) {
+  const panel = $('#insightSelfcheck');
+  if (!panel) return;
+  const button = $('#runSelfCheck');
+  if (button) { button.disabled = true; button.textContent = 'Checking…'; }
+  try {
+    const data = await api('/api/self-check');
+    const worst = data.failed ? 'fail' : data.warned ? 'warn' : 'pass';
+    const lines = (data.checks || []).filter(check => check.status !== 'PASS').slice(0, 6).map(check =>
+      `<li><b class="check-${SELF_CHECK_TONE[check.status]}">${check.status}</b> ${esc(check.name)}<span>${esc(check.detail)}${check.fix ? ' · ' + esc(check.fix) : ''}</span></li>`).join('');
+    panel.innerHTML = `<span class="insight-label">BACKGROUND CHECK</span>
+      <p class="selfcheck-head check-${worst}">${data.passed}/${data.total} checks passed · ${esc(data.verdict)}</p>
+      ${lines ? `<ul class="insight-list">${lines}</ul>` : `<p class="insight-empty">Every panel's data path answered. Nothing needs your attention.</p>`}
+      <button class="btn btn-secondary btn-small" id="runSelfCheck">Run again</button>`;
+    $('#runSelfCheck')?.addEventListener('click', () => loadSelfCheck(true));
+  } catch (error) {
+    panel.innerHTML = `<span class="insight-label">BACKGROUND CHECK</span>
+      <p class="insight-empty">The check itself could not run: ${esc(error.message)}</p>
+      <button class="btn btn-secondary btn-small" id="runSelfCheck">Retry</button>`;
+    $('#runSelfCheck')?.addEventListener('click', () => loadSelfCheck(true));
+  }
+}
+
+function startLoadingWatchdog() {
+  // Anything still showing a placeholder after this long is a real failure, not a slow load.
+  const started = Date.now();
+  const timer = setInterval(() => {
+    let found = false;
+    $$('main p, main span').forEach(node => {
+      const text = (node.textContent || '').trim();
+      if (!/^Loading(\u2026|\.\.\.)?$/.test(text)) return;
+      found = true;
+      const container = node.closest('.insight-panel, .letter-card, section') || node.parentElement;
+      node.innerHTML = 'Data did not arrive. <button class="btn btn-secondary btn-small" type="button">Retry</button>';
+      node.querySelector('button')?.addEventListener('click', () => location.reload());
+      if (container) container.dataset.loadStalled = '1';
+    });
+    if (!found || Date.now() - started > 600000) clearInterval(timer);
+  }, 30000);
+}
 
 async function downloadLetterBundle() {
   const button = $('#lettersBundle');

@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'sam-career-pwa-2026-12-21-7';
+const CACHE_VERSION = 'sam-career-pwa-2026-12-21-8';
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const DATA_CACHE = `${CACHE_VERSION}-data`;
 const SHELL = [
@@ -45,12 +45,16 @@ async function networkFirst(request, cacheName, ignoreSearch = false) {
   }
 }
 
-async function cacheFirst(request) {
-  const cached = await caches.match(request);
-  if (cached) return cached;
-  const response = await fetch(request);
-  if (response.ok) (await caches.open(SHELL_CACHE)).put(request, response.clone());
-  return response;
+// Serve the cached copy immediately so the page never waits on the network, then refresh it
+// in the background. An old app.js against new HTML is what leaves panels stuck on "Loading…".
+async function staleWhileRevalidate(request) {
+  const cache = await caches.open(SHELL_CACHE);
+  const cached = await cache.match(request, {ignoreSearch: true});
+  const network = fetch(request).then(response => {
+    if (response.ok) cache.put(request, response.clone());
+    return response;
+  }).catch(() => null);
+  return cached || (await network) || Response.error();
 }
 
 self.addEventListener('fetch', event => {
@@ -68,7 +72,7 @@ self.addEventListener('fetch', event => {
     return;
   }
   if (url.pathname.startsWith('/static/') || url.pathname === '/manifest.webmanifest') {
-    event.respondWith(cacheFirst(request));
+    event.respondWith(staleWhileRevalidate(request));
   }
 });
 

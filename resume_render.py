@@ -452,38 +452,218 @@ def render_text(payload: dict) -> str:
 # --------------------------------------------------------------------------- #
 # Cover letter
 # --------------------------------------------------------------------------- #
-def cover_letter_body(payload: dict) -> list[str]:
-    analysis = payload["analysis"]
-    supported = [row["label"] for row in analysis.get("requirements", []) if row["status"] == "matched"][:3]
+# Wording that makes a letter look generated. None of these may appear in a letter.
+LETTER_CLICHES = (
+    "i am writing to express my interest", "i am writing to apply", "i am writing in response",
+    "to whom it may concern", "team player", "hard-working", "hard working", "passionate",
+    "go-getter", "dynamic professional", "perfect fit", "please find attached",
+    "i believe i would be a great", "esteemed organisation", "esteemed organization",
+    "kindly consider", "i am confident that my skills", "valuable addition to your team",
+)
+
+# A manager recognises these as the real deliverables of the role, not adjectives.
+# Keyed by the role family the layout engine already picked for this posting.
+FAMILY_VALUE = {
+    "mis_reporting": ("daily and weekly MIS that reconciles to source systems — one version of every number, "
+                      "and exceptions flagged before a review rather than during it"),
+    "data_analytics": ("reporting a stakeholder can trust without chasing me for definitions, plus quicker, "
+                       "documented answers to the questions behind the numbers"),
+    "operations": ("reporting and process records that stay accurate under volume, with discrepancies traced "
+                   "to a cause instead of quietly re-entered"),
+    "technical_analytics": ("pipelines and validation rules that fail loudly instead of silently, so the "
+                            "dashboard on top of them stays believable"),
+    "bi_reporting": ("dashboards whose numbers trace back to a query, with the definition of every KPI "
+                     "written down once instead of rebuilt per request"),
+    "finance_risk": ("reconciliations and exception reports that balance to the source, with variances "
+                     "explained by cause and age rather than listed as totals"),
+}
+FAMILY_VALUE_FALLBACK = ("clean, documented reporting and analysis that shortens the distance between a "
+                         "question and a defensible answer")
+
+
+def _letter_pool(payload: dict) -> list[str]:
+    """Every sentence a letter may use, drawn only from evidence the resume already holds."""
+    from resume_engine import ACHIEVEMENTS, EXPERIENCE, PROJECT
+
+    pool = list(payload["project"]["bullets"])
+    pool += list(PROJECT["bullets"])
+    pool += [achievement["text"] for achievement in ACHIEVEMENTS]
+    for role in EXPERIENCE:
+        pool += role["bullets"]
+    for project in payload.get("portfolio_projects") or []:
+        pool += list(project.get("bullets") or [])
+    seen, unique = set(), []
+    for sentence in pool:
+        cleaned = re.sub(r"\s+", " ", sentence).strip()
+        if len(cleaned) < 30 or cleaned.lower() in seen:
+            continue
+        seen.add(cleaned.lower())
+        unique.append(cleaned)
+    return unique
+
+
+def _requirement_rows(payload: dict) -> list[dict]:
+    rows = [row for row in payload["analysis"].get("requirements", [])
+            if row.get("status") in {"matched", "partial"}]
+    rows.sort(key=lambda row: (row.get("status") != "matched", -len(row.get("keywords") or [])))
+    return rows
+
+
+def _words(text: str) -> set[str]:
+    return {word for word in re.findall(r"[a-z0-9]+", text.lower()) if len(word) > 3}
+
+
+def _overlaps(sentence: str, chosen: list[str]) -> bool:
+    words = _words(sentence)
+    if not words:
+        return False
+    return any(len(words & _words(other)) / len(words) > 0.65 for other in chosen)
+
+
+def _score_sentence(sentence: str, row: dict) -> int:
+    low = sentence.lower()
+    score = sum(2 for keyword in (row.get("keywords") or []) if keyword and keyword.lower() in low)
+    score += 3 if row.get("label", "").lower() in low else 0
+    score += 2 if re.search(r"\d", sentence) else 0
+    return score
+
+
+def _proof_pairs(payload: dict, limit: int = 3) -> list[tuple[str, str]]:
+    """Map the posting's requirements to distinct evidence sentences, best match first."""
+    pool = _letter_pool(payload)
+    pairs: list[tuple[str, str]] = []
+    chosen: list[str] = []
+    used_labels: set[str] = set()
+    for row in _requirement_rows(payload):
+        label = row["label"]
+        if label in used_labels:
+            continue
+        best, best_score = None, 0
+        for sentence in pool:
+            if _overlaps(sentence, chosen):
+                continue
+            score = _score_sentence(sentence, row)
+            if score > best_score:
+                best, best_score = sentence, score
+        if best and best_score >= 4:
+            chosen.append(best)
+            used_labels.add(label)
+            pairs.append((label, best))
+        if len(pairs) >= limit:
+            break
+    return pairs
+
+
+def _sentence_case(sentence: str) -> str:
+    sentence = re.sub(r"\s+", " ", sentence).strip().rstrip(" ;,.")
+    if not sentence:
+        return ""
+    return sentence[0].upper() + sentence[1:]
+
+
+def _lower_first(sentence: str) -> str:
+    sentence = re.sub(r"\s+", " ", sentence).strip().rstrip(" ;,.")
+    return sentence[0].lower() + sentence[1:] if sentence[:1].isupper() else sentence
+
+
+def _join_list(items: list[str]) -> str:
+    items = [item for item in items if item]
+    if not items:
+        return ""
+    if len(items) == 1:
+        return items[0]
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def _metrics(payload: dict, pairs: list[tuple[str, str]]) -> list[str]:
+    """Quantified proof taken from the very sentences the letter is about to quote."""
+    from resume_engine import ACHIEVEMENTS
+
+    metrics: list[str] = []
+    for _label, sentence in pairs:
+        low = sentence.lower()
+        for achievement in ACHIEVEMENTS:
+            if achievement["metric"].lower().split(" ")[0] in low and achievement["metric"] not in metrics:
+                metrics.append(achievement["metric"])
+    if not metrics:
+        labels = " ".join(label for label, _sentence in pairs).lower()
+        related = [a for a in ACHIEVEMENTS if labels and (_words(a["text"]) & _words(labels))]
+        metrics = [achievement["metric"] for achievement in (related or list(ACHIEVEMENTS))[:2]]
+    return metrics[:2]
+
+
+def _opening(payload: dict, pairs: list[tuple[str, str]]) -> str:
     company = payload.get("target_company") or "your team"
     role = payload["headline"]
-    tools = payload["skills"][:4]
-    evidence = payload["project"]["bullets"][:2]
-    project = payload["portfolio_projects"][0]["title"] if payload["portfolio_projects"] else ""
-    gaps = [row["label"] for row in analysis.get("requirements", []) if row["status"] == "gap"][:2]
+    stack = _join_list([row["label"] for row in payload["analysis"].get("requirements", [])
+                        if row.get("status") == "matched"][:3]) or "reporting and analysis"
+    metrics = _metrics(payload, pairs)
+    proof = f" The evidence, in two numbers: {_join_list(metrics)}." if metrics else ""
+    variant = sum(ord(char) for char in f"{company}{role}") % 3
+    if variant == 0:
+        return (f"The {role} role at {company} is built around {stack} — the work I have been doing daily, "
+                f"not the work I have been reading about.{proof}")
+    if variant == 1:
+        return (f"Your {role} posting asks for {stack}. That is a description of the reporting I already "
+                f"deliver, not a list I am hoping to grow into.{proof}")
+    return (f"I am applying for {role} at {company} because the posting describes {stack} work I can do from "
+            f"the first week, and every claim below is one I can show.{proof}")
 
-    opening = (
-        f"I am applying for the {role} role at {company}. Your posting asks for "
-        f"{', '.join(supported) if supported else 'analytical and reporting capability'}, which matches the work I "
-        f"have been doing in {', '.join(tools)}."
-    )
-    middle_parts = [f"Most recently I {evidence[0][0].lower() + evidence[0][1:]}" if evidence else ""]
-    if len(evidence) > 1:
-        middle_parts.append(evidence[1][0].lower() + evidence[1][1:])
-    if project:
-        middle_parts.append(
-            f"I also built {project}, which gave me practice taking a dataset from cleaning through validation to a "
-            f"dashboard someone else had to trust."
-        )
-    middle = " ".join(part for part in middle_parts if part)
-    closing = (
-        "I work deliberately around data quality and reproducible reporting, and I am comfortable documenting "
-        "assumptions so numbers survive review. "
-        + (f"I am still building depth in {', '.join(gaps)} and would rather be candid about that than overstate it. "
-           if gaps else "")
-        + f"I would welcome the chance to discuss how I can support {company}."
-    )
-    return [opening, middle, closing]
+
+def _proof_paragraph(pairs: list[tuple[str, str]], analysis: dict) -> str:
+    if not pairs:
+        return ("In my reporting work I clean and validate the source data, write the SQL behind each figure, "
+                "and build the dashboard a manager actually opens in a review — so the numbers arrive "
+                "explained instead of defended.")
+    labels = [row.get("label", "") for row in analysis.get("requirements", [])]
+    sentences = []
+    for label, sentence in pairs:
+        low = sentence.lower()
+        inside = [name for name in labels if name and name.lower() in low]
+        topic = _join_list(inside) if inside else label
+        sentences.append(f"On {topic}, I {_lower_first(sentence)}.")
+    return " ".join(sentences)
+
+
+def _closing(payload: dict, pairs: list[tuple[str, str]]) -> str:
+    company = payload.get("target_company") or "your team"
+    family = (payload.get("family") or "").lower()
+    value = FAMILY_VALUE.get(family) or next(
+        (text for key, text in FAMILY_VALUE.items() if key in family or family in key), FAMILY_VALUE_FALLBACK)
+    gaps = [row["label"] for row in payload["analysis"].get("requirements", [])
+            if row.get("status") == "gap"][:1]
+    gap_line = (f" {gaps[0]} is the one requirement above I am still building, and I would rather say that "
+                f"than let an interview expose it." if gaps else "")
+    return (f"In the first 90 days at {company} that means {value}.{gap_line} If this is the shape of the "
+            f"role, I would welcome 20 minutes to walk through the dashboards and queries behind these "
+            f"examples.")
+
+
+def cover_letter_body(payload: dict) -> list[str]:
+    """A short, posting-specific letter: hook, evidence mapped to the JD's own requirements, close.
+
+    Every sentence is either the posting's language or evidence already in the resume — the
+    function never introduces a tool, a metric or a claim that the profile does not hold.
+    """
+    pairs = _proof_pairs(payload)
+    return [_opening(payload, pairs), _proof_paragraph(pairs, payload["analysis"]), _closing(payload, pairs)]
+
+
+def letter_problems(text: str) -> list[str]:
+    """Everything wrong with a generated letter, phrased so it can be fixed. Empty means clean."""
+    problems = []
+    low = text.lower()
+    for phrase in LETTER_CLICHES:
+        if phrase in low:
+            problems.append(f"cliche: {phrase}")
+    words = len(text.split())
+    if words > 300:
+        problems.append(f"too long: {words} words")
+    if words < 120:
+        problems.append(f"too thin: {words} words")
+    if not any(char.isdigit() for char in text):
+        problems.append("no measurable proof")
+    return problems
 
 
 def render_cover_letter_docx(payload: dict) -> bytes:

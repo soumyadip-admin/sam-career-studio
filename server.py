@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field, HttpUrl
 from init_db import DB_PATH, init_db
 from scanner import SCAN_LOCK, run_full_scan
 from resume_engine import CONTACT, analyze_job, build_docx, build_pdf, safe_filename, template_style
-from resume_render import cover_letter_text
+from resume_render import cover_letter_text, letter_problems
 from resume_factory import (
     DEFAULT_TEMPLATE,
     TEMPLATE_KEYS,
@@ -1388,6 +1388,9 @@ def _cover_letter_for(job: dict) -> dict:
         "filename": f"{stem}_Cover_Letter",
         "knockout": design.get("knockout"),
         "readiness": design["analysis"].get("score"),
+        "review": letter_problems(text),
+        "requirements": [row["label"] for row in design["analysis"].get("requirements", [])
+                         if row.get("status") == "matched"][:4],
     }
 
 
@@ -1950,6 +1953,18 @@ def state_import(payload: StateImportRequest):
     finally:
         con.close()
     return {"restored": restored, "message": "State restored; the send log now blocks duplicate addresses."}
+
+
+@app.get("/api/self-check")
+def self_check():
+    """Run every panel's data path against this deployment and report pass / warn / fail."""
+    import selfcheck
+
+    con = connect()
+    try:
+        return selfcheck.run(con)
+    finally:
+        con.close()
 
 
 @app.get("/api/insights/funnel")
