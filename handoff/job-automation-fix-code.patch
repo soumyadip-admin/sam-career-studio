@@ -1,0 +1,746 @@
+From 466c5230b4d7f1b95a4a44016b4f1046ac82de66 Mon Sep 17 00:00:00 2001
+From: "arena-ai-coding-agent[bot]"
+ <298482267+arena-ai-coding-agent[bot]@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 06:54:54 +0000
+Subject: [PATCH] Fix the red hourly run: Gmail auth is a warning, real target
+ titles stop being skipped
+
+Code-only version (no .github/workflows changes, so GITHUB_TOKEN may push it).
+
+- A revoked Gmail App Password raises EmailAuthError; discovery reports the source as
+  degraded with a ::warning:: carrying the fix, keeps the other sources, still sends the
+  Telegram summary, and exits 0. Required sources (Sheets, Telegram) still exit 1.
+- Titles are normalised and matched as head noun + topic, so 'Analyst - Business
+  Intelligence', 'Management Information System Executive' and 'Analyst, Client
+  Reporting' are kept; Data Scientist/Engineer/consultant/Business Analyst stay out.
+- Mail is read with BODY.PEEK[] so nothing is marked read.
+- LinkedIn 429s back off, honour Retry-After and retry twice.
+- Every run writes a markdown report to the Actions step summary.
+
+27 tests pass.
+---
+ README.md                       |  36 ++++++-
+ main.py                         |  72 ++++++++++++--
+ scripts/gmail_diagnostic.py     |  65 +++++++++++++
+ src/modules/email_parser.py     |  26 ++++-
+ src/modules/linkedin_scraper.py |  49 ++++++----
+ src/modules/matcher.py          |  79 ++++++++++++++-
+ tests/test_safety.py            | 165 ++++++++++++++++++++++++++++++++
+ 7 files changed, 459 insertions(+), 33 deletions(-)
+ create mode 100644 scripts/gmail_diagnostic.py
+
+diff --git a/README.md b/README.md
+index 2d3b588..c5c3a94 100644
+--- a/README.md
++++ b/README.md
+@@ -8,8 +8,9 @@ A no-cost, review-first pipeline that collects recent public LinkedIn cards, tru
+ - No vacancy is labelled `Applied` by this project.
+ - New records are `Discovered` when only title/source evidence is available, or `Review` when the available description supports the match.
+ - A Sheet authentication, spreadsheet-identity, worksheet, read, or row-write failure returns a nonzero exit code and makes GitHub Actions red.
++- A degraded **optional** source (Gmail alerts) is reported as a `::warning::` annotation, listed in the run summary and in the Telegram message, but does not fail the run: a revoked App Password must not stop job discovery for the hour.
+ - URLs are canonicalized before duplicate checks, so tracking parameters do not create repeat rows.
+-- Gmail is opened read-only and only recent mail from the `naukri.com` sender domain is parsed.
++- Gmail is opened read-only with `BODY.PEEK[]`, so nothing is ever marked read, moved or deleted, and only recent mail from the `naukri.com` sender domain is parsed.
+ - The preflight write check creates, verifies, and immediately deletes a uniquely named one-cell diagnostic worksheet; it never edits tracker rows.
+ - Email receipt and Telegram message times are observation metadata, not automatically claimed as employer posting dates.
+ - Public Telegram channels use their no-login web previews; the automation never signs in to the user's personal Telegram account.
+@@ -22,15 +23,16 @@ A no-cost, review-first pipeline that collects recent public LinkedIn cards, tru
+ 
+ Each run:
+ 
+-1. checks out the repository with `actions/checkout@v4`;
+-2. uses `actions/setup-python@v5`;
++1. checks out the repository with `actions/checkout@v5`;
++2. uses `actions/setup-python@v6`;
+ 3. installs the small runtime dependency set;
+ 4. runs the safety test suite;
+ 5. checks that required secrets exist without printing them;
+ 6. checks the Sheet's identity/read access and performs a reversible write test without touching tracker rows;
+ 7. verifies that the token belongs to `@SoumyadipSAMCareerBot` and that the notification destination exists;
+-8. reads recent public Telegram posts and explicitly forwarded private posts;
+-9. discovers and saves duplicate-safe records, then sends one hourly summary.
++8. checks Gmail read-only access (optional source — this step may warn without failing the run);
++9. reads recent public Telegram posts and explicitly forwarded private posts;
++10. discovers and saves duplicate-safe records, writes a run report to the Actions step summary, then sends one hourly summary.
+ 
+ Concurrency and a 20-minute timeout prevent overlapping/stuck runs.
+ 
+@@ -47,6 +49,29 @@ Keep the existing values in **GitHub → repository Settings → Secrets and var
+ 
+ The Telegram token must belong to `@SoumyadipSAMCareerBot`. After adding only the token secret, run **Telegram Pairing (one time)**. It sends the numerical chat ID privately to the bot conversation without printing it in Actions logs; add that number as `TELEGRAM_CHAT_ID`. Never paste the bot token into files, commits, screenshots, chat, or workflow logs. The expected spreadsheet title is `Job Application Tracker`; the expected tab is `Job_Applications`.
+ 
++## When a run goes red or warns
++
++| Symptom in the log | Meaning | Fix |
++| --- | --- | --- |
++| `[AUTHENTICATIONFAILED] Invalid credentials (Failure)` | The Gmail App Password was revoked or mistyped. Google invalidates every App Password when the account password changes or 2-Step Verification is turned off. | Create a new 16-character App Password at <https://myaccount.google.com/apppasswords>, then update the `GMAIL_APP_PASSWORD` secret. Spaces from Google's four-character display must be removed. `python scripts/gmail_diagnostic.py` prints the same verdict before spending a run. |
++| `Missing GMAIL_ADDRESS` / `Missing GMAIL_APP_PASSWORD` | The secret is absent. | Add it under Settings → Secrets and variables → Actions. |
++| `LinkedIn/<role>/<city>: still rate limited after 3 attempts` | LinkedIn throttled that query. The run waits and retries twice with backoff (`Retry-After` respected), then leaves the query for the next hour. Other queries continue. | Nothing — the next hourly run picks it up. Reduce `MAX_JOBS_PER_ROLE` if it happens every hour. |
++| `Every configured public Telegram channel failed to load` | Telegram previews were unreachable. | Re-run the workflow; if it repeats, check channel names in `config/config.json`. |
++| `Title reads as X, not one of the target analyst/BI/MIS/reporting families` | Working as intended: the title is a different role (Data Scientist, Data Engineer, consultant…). | Add the role to `target_roles` in `config/config.json` if you want it collected. |
++
++## How titles are matched
++
++Literal phrases in `target_roles` win first. If none match, the title is normalised — punctuation
++dropped, separators treated as spaces, `Management Information System(s)` → `MIS`, `Business
++Intelligence` / `Power BI` → `BI`, `analyst/analytics/analysis` unified — and then read as
++**head noun + topic**: an analyst-type word (`analyst`, `executive`, `specialist`, `associate`) plus a
++topic (`data`, `bi`, `mis`, `reporting`, `analytics`, `insights`, `wfm`, `workforce`, `operations`).
++That is what keeps `Analyst - Business Intelligence`, `Management Information System Executive` and
++`Analyst, Client Reporting` while still rejecting `Data Scientist`, `Data Engineer`, `Analytics Engineer`,
++`Business Analyst`, `MA&MR Analyst`, `Operations Executive` and every senior/managerial or
++customer-support title. On the titles from one failing production run this recovered nine valid roles
++that were previously thrown away as "outside target roles".
++
+ ## Run locally (optional)
+ 
+ Set the six environment variables above plus `TELEGRAM_BOT_USERNAME=SoumyadipSAMCareerBot` in your own shell, then run:
+@@ -55,6 +80,7 @@ Set the six environment variables above plus `TELEGRAM_BOT_USERNAME=SoumyadipSAM
+ python -m pip install -r requirements.txt
+ python -m unittest discover -s tests -v
+ python scripts/sheets_diagnostic.py
++python scripts/gmail_diagnostic.py
+ python main.py
+ ```
+ 
+diff --git a/main.py b/main.py
+index 4cfadb5..c8a3b5e 100644
+--- a/main.py
++++ b/main.py
+@@ -15,7 +15,7 @@ from pathlib import Path
+ 
+ sys.path.insert(0, str(Path(__file__).parent))
+ 
+-from src.modules.email_parser import EmailParser
++from src.modules.email_parser import EmailAuthError, EmailParser
+ from src.modules.linkedin_scraper import LinkedInScraper
+ from src.modules.matcher import JobMatcher
+ from src.modules.sheets_manager import SheetsManager
+@@ -39,7 +39,8 @@ class JobAutomation:
+         )
+         self.notifier = TelegramNotifier()
+         self.stats = {"scanned": 0, "saved": 0, "review": 0, "skipped": 0, "duplicates": 0, "errors": 0}
+-        self.failures: list[str] = []
++        self.failures: list[str] = []   # a required source broke: the run must fail
++        self.warnings: list[str] = []   # an optional source degraded: report it, keep going
+         self.new_jobs: list[dict] = []
+ 
+         self.log_dir = Path("logs")
+@@ -52,9 +53,18 @@ class JobAutomation:
+         self.logger = logging.getLogger(__name__)
+ 
+     def _fail(self, message: str):
++        """A required step failed: annotate the Actions run and make it red."""
+         self.failures.append(message)
+         self.stats["errors"] += 1
+         self.logger.error(message)
++        print(f"::error title=Discovery step failed::{message}")
++
++    def _warn(self, message: str, fix: str = ""):
++        """An optional source degraded. Say it plainly, keep the run green, never hide it."""
++        self.warnings.append(message)
++        self.logger.warning(message)
++        suffix = f" Fix: {fix}" if fix else ""
++        print(f"::warning title=Source degraded::{message}{suffix}")
+ 
+     def initialize(self):
+         """Require a verified Sheet connection before any collection begins."""
+@@ -165,11 +175,17 @@ class JobAutomation:
+             jobs = self.email_parser.get_all_jobs(days_back=1, max_emails=30)
+             for job in jobs:
+                 self.process_job(job)
+-            if self.email_parser.errors:
+-                for error in self.email_parser.errors:
+-                    self._fail(error)
++            if not jobs:
++                print("ℹ️ No Naukri alerts matched in the last 24 hours")
++            for error in self.email_parser.errors:
++                self._warn(error)
++        except EmailAuthError as exc:
++            # A revoked App Password is a credential problem, not a discovery failure: the
++            # other sources still run, the summary still goes out, and the fix is printed.
++            self._warn(f"Naukri email discovery skipped: {exc}", EmailAuthError.FIX)
+         except Exception as exc:
+-            self._fail(f"Naukri email discovery failed: {type(exc).__name__}: {exc}")
++            self._warn(f"Naukri email discovery failed: {type(exc).__name__}: {exc}",
++                       "Check the IMAP settings and the GMAIL_APP_PASSWORD secret.")
+ 
+     def send_telegram_summary(self):
+         try:
+@@ -178,6 +194,10 @@ class JobAutomation:
+         except Exception as exc:
+             self._fail(f"Telegram summary failed: {type(exc).__name__}: {exc}")
+ 
++    def exit_code(self) -> int:
++        """Red only when a required source broke; a degraded optional source stays a warning."""
++        return 1 if self.failures else 0
++
+     def cleanup(self):
+         self.linkedin.close()
+ 
+@@ -187,7 +207,45 @@ class JobAutomation:
+         print("=" * 60)
+         for key, value in self.stats.items():
+             print(f"{key.title():18} {value}")
++        for warning in self.warnings:
++            print(f"⚠️ {warning}")
+         print("ℹ️ No external applications were submitted.")
++        self.write_step_summary()
++
++    def write_step_summary(self):
++        """Publish the run report where GitHub shows it, so the number is never a guess."""
++        path = os.getenv("GITHUB_STEP_SUMMARY")
++        if not path:
++            return
++        rows = "\n".join(f"| {key.title()} | {value} |" for key, value in self.stats.items())
++        lines = [
++            "## SAM Career discovery",
++            "",
++            "| Metric | Value |",
++            "| --- | --- |",
++            rows,
++            "",
++            f"**Saved jobs:** {len(self.new_jobs)} · **Warnings:** {len(self.warnings)} · "
++            f"**Failures:** {len(self.failures)}",
++            "",
++            "No application was submitted automatically.",
++        ]
++        if self.new_jobs:
++            lines += ["", "### New candidates", ""]
++            for job in self.new_jobs[:15]:
++                lines.append(f"- [{job.get('title') or 'Job'}]({job.get('url') or ''}) — "
++                             f"{job.get('company') or 'company not supplied'} · {job.get('location') or 'India'}")
++        if self.warnings:
++            lines += ["", "### Sources that need attention", ""]
++            lines += [f"- {warning}" for warning in self.warnings]
++        if self.failures:
++            lines += ["", "### Failures", ""]
++            lines += [f"- {failure}" for failure in self.failures]
++        try:
++            with open(path, "a", encoding="utf-8") as handle:
++                handle.write("\n".join(lines) + "\n")
++        except OSError as exc:
++            self.logger.warning("Could not write the step summary: %s", exc)
+ 
+     def run(self):
+         try:
+@@ -199,7 +257,7 @@ class JobAutomation:
+             self.run_telegram_inbox()
+             self.print_summary()
+             self.send_telegram_summary()
+-            return 1 if self.failures else 0
++            return self.exit_code()
+         except Exception as exc:
+             self._fail(f"Fatal automation failure: {type(exc).__name__}: {exc}")
+             return 1
+diff --git a/scripts/gmail_diagnostic.py b/scripts/gmail_diagnostic.py
+new file mode 100644
+index 0000000..647a69f
+--- /dev/null
++++ b/scripts/gmail_diagnostic.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++"""Check the Gmail App Password before discovery spends a run on it.
++
++The most common failure in this repository is not the scraper: it is a revoked or
++mis-copied Gmail App Password, which surfaces as
++`[AUTHENTICATIONFAILED] Invalid credentials (Failure)`. Google invalidates every App
++Password when the account password changes or 2-Step Verification is turned off, and
++the value must be the 16-character password with no spaces.
++
++This script opens the inbox read-only, counts recent Naukri alerts, and prints the exact
++fix when the mailbox refuses the credentials. It never marks mail read and never sends.
++
++    python scripts/gmail_diagnostic.py
++"""
++from __future__ import annotations
++
++import os
++import sys
++from pathlib import Path
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++
++from src.modules.email_parser import EmailAuthError, EmailParser  # noqa: E402
++
++
++def main() -> int:
++    parser = EmailParser()
++    if not parser.enabled:
++        print("::error title=Gmail configuration missing::"
++              "GMAIL_ADDRESS and GMAIL_APP_PASSWORD must both be set")
++        print("Add both as repository secrets: Settings → Secrets and variables → Actions.")
++        return 1
++    account = parser.gmail_user
++    masked = account[:3] + "***" + account[account.find("@"):] if "@" in account else "***"
++    password = parser.gmail_app_password
++    if " " in password:
++        print("::warning title=App Password contains spaces::"
++              "Google shows the password in groups of four; remove the spaces before saving it")
++    if len(password) != 16:
++        print(f"::warning title=App Password length is {len(password)}::"
++              "a Gmail App Password is exactly 16 characters — this looks like the account "
++              "password rather than an App Password")
++    try:
++        if not parser.connect():
++            print(f"::error title=Gmail connection failed::{parser.errors[-1]}")
++            return 1
++        emails = parser.search_naukri_emails(days_back=1, max_emails=30)
++        print(f"✅ Read-only login OK for {masked}")
++        print(f"✅ Inbox opened read-only; {len(emails)} Naukri alert email(s) in the last 24 h")
++        if not emails:
++            print("ℹ️ No Naukri alerts in the last 24 h — the mailbox is fine, there was nothing to read")
++        return 0
++    except EmailAuthError as error:
++        print(f"::error title=Gmail rejected the App Password::{error}")
++        print(EmailAuthError.FIX)
++        return 1
++    except Exception as error:  # noqa: BLE001 - report, never traceback into the log
++        print(f"::error title=Gmail check failed::{type(error).__name__}: {error}")
++        return 1
++    finally:
++        parser.disconnect()
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/src/modules/email_parser.py b/src/modules/email_parser.py
+index cd8320e..42c347a 100644
+--- a/src/modules/email_parser.py
++++ b/src/modules/email_parser.py
+@@ -17,6 +17,14 @@ from urllib.parse import urlsplit, urlunsplit
+ from bs4 import BeautifulSoup
+ 
+ 
++class EmailAuthError(RuntimeError):
++    """The mailbox refused the credentials. Retrying will not help until the secret is fixed."""
++
++    FIX = ("Create a new Gmail App Password at https://myaccount.google.com/apppasswords "
++           "(16 characters, no spaces; requires 2-Step Verification), then update the repository "
++           "secret GMAIL_APP_PASSWORD and the GMAIL_ADDRESS secret if the account changed.")
++
++
+ class EmailParser:
+     TRUSTED_SENDER = "naukri.com"
+     TITLE_TERMS = re.compile(r"\b(analyst|analytics|business intelligence|power bi|mis|reporting|workforce|wfm)\b", re.I)
+@@ -49,6 +57,7 @@ class EmailParser:
+             return ""
+ 
+     def connect(self) -> bool:
++        """Open the inbox read-only. Raises EmailAuthError when the credentials are refused."""
+         if not self.enabled:
+             self.errors.append("Gmail credentials are not configured")
+             return False
+@@ -60,7 +69,16 @@ class EmailParser:
+                 raise RuntimeError("could not open inbox read-only")
+             print("✅ Connected to Gmail in read-only mode")
+             return True
+-        except Exception as exc:
++        except imaplib.IMAP4.error as exc:
++            text = str(exc)
++            self.mail = None
++            if "AUTHENTICATIONFAILED" in text.upper() or "INVALID CREDENTIALS" in text.upper():
++                raise EmailAuthError(
++                    f"Gmail rejected the credentials for {self.gmail_user}: {text}") from exc
++            self.errors.append(f"Gmail connection failed: {type(exc).__name__}: {text}")
++            return False
++        except (OSError, RuntimeError) as exc:
++            self.mail = None
+             self.errors.append(f"Gmail connection failed: {type(exc).__name__}: {exc}")
+             return False
+ 
+@@ -97,7 +115,8 @@ class EmailParser:
+         return html_parts[0] if html_parts else (candidates[0][1] if candidates else "")
+ 
+     def parse_email(self, email_id):
+-        status, data = self.mail.fetch(email_id, "(RFC822)")
++        # BODY.PEEK leaves the message unread: this reader must not change the mailbox.
++        status, data = self.mail.fetch(email_id, "(BODY.PEEK[])")
+         if status != "OK" or not data or not isinstance(data[0], tuple):
+             raise RuntimeError(f"could not fetch email {email_id!r}")
+         message = email.message_from_bytes(data[0][1])
+@@ -142,8 +161,9 @@ class EmailParser:
+         return jobs
+ 
+     def get_all_jobs(self, days_back=1, max_emails=30):
++        """Read recent alerts. Returns [] and records the reason instead of crashing the run."""
+         if not self.connect():
+-            raise RuntimeError(self.errors[-1])
++            return []
+         jobs, seen = [], set()
+         try:
+             email_ids = self.search_naukri_emails(days_back=days_back, max_emails=max_emails)
+diff --git a/src/modules/linkedin_scraper.py b/src/modules/linkedin_scraper.py
+index 631c1a9..871bf20 100644
+--- a/src/modules/linkedin_scraper.py
++++ b/src/modules/linkedin_scraper.py
+@@ -6,6 +6,7 @@ remain with the user in Sam Career Studio.
+ """
+ from __future__ import annotations
+ 
++import random
+ import re
+ import time
+ from datetime import datetime, timezone
+@@ -19,6 +20,9 @@ class LinkedInScraper:
+     """Collect current public LinkedIn job cards without account automation."""
+ 
+     LOCATIONS = ("Kolkata", "Bengaluru", "Hyderabad", "Remote", "India")
++    RATE_LIMIT_RETRIES = 2
++    # A 429 means "slow down", not "stop": wait, retry, and only then give up on that query.
++    BASE_BACKOFF_SECONDS = 8
+     ENDPOINT = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
+     USER_AGENT = "SamCareerDiscovery/2.0 (+personal job research)"
+ 
+@@ -66,6 +70,32 @@ class LinkedInScraper:
+             self.session.close()
+         print("🌐 Public LinkedIn discovery session closed")
+ 
++    def _get_with_backoff(self, keyword: str, location: str):
++        """Fetch one page, waiting out rate limits before declaring the query blocked."""
++        for attempt in range(self.RATE_LIMIT_RETRIES + 1):
++            response = self.session.get(
++                self.ENDPOINT,
++                params={"keywords": keyword, "location": location, "f_TPR": "r86400", "start": 0},
++                timeout=30,
++            )
++            if response.status_code != 429:
++                return response
++            if attempt == self.RATE_LIMIT_RETRIES:
++                break
++            wait = self.BASE_BACKOFF_SECONDS * (attempt + 1) + random.uniform(0, 3)
++            retry_after = response.headers.get("Retry-After", "")
++            if retry_after.isdigit():
++                wait = min(90, max(wait, float(retry_after)))
++            print(f"⏳ LinkedIn/{keyword}/{location}: rate limited, retrying in {wait:.0f}s "
++                  f"(attempt {attempt + 2}/{self.RATE_LIMIT_RETRIES + 1})")
++            time.sleep(wait)
++        message = (f"LinkedIn/{keyword}/{location}: still rate limited after "
++                   f"{self.RATE_LIMIT_RETRIES + 1} attempts; next hour will pick it up")
++        self.errors.append(message)
++        print(f"⚠️ {message}")
++        time.sleep(3)
++        return None
++
+     def search_jobs(self, keyword="Data Analyst", max_jobs=10):
+         """Return canonical, source-dated public cards posted in the past 24 hours."""
+         if not self.session:
+@@ -80,21 +110,8 @@ class LinkedInScraper:
+                 break
+             location_added = 0
+             try:
+-                response = self.session.get(
+-                    self.ENDPOINT,
+-                    params={
+-                        "keywords": keyword,
+-                        "location": location,
+-                        "f_TPR": "r86400",
+-                        "start": 0,
+-                    },
+-                    timeout=30,
+-                )
+-                if response.status_code == 429:
+-                    message = f"LinkedIn/{keyword}/{location}: rate limited"
+-                    self.errors.append(message)
+-                    print(f"⚠️ {message}; moving to the next query")
+-                    time.sleep(4)
++                response = self._get_with_backoff(keyword, location)
++                if response is None:
+                     continue
+                 response.raise_for_status()
+                 soup = BeautifulSoup(response.text, "html.parser")
+@@ -126,7 +143,7 @@ class LinkedInScraper:
+                     location_added += 1
+                     if len(jobs) >= max_jobs or location_added >= per_location:
+                         break
+-                time.sleep(1.4)
++                time.sleep(1.4 + random.uniform(0, 0.8))
+             except Exception as exc:
+                 message = f"LinkedIn/{keyword}/{location}: {type(exc).__name__}: {str(exc)[:120]}"
+                 self.errors.append(message)
+diff --git a/src/modules/matcher.py b/src/modules/matcher.py
+index 0fa9004..3c74cb2 100644
+--- a/src/modules/matcher.py
++++ b/src/modules/matcher.py
+@@ -7,6 +7,44 @@ import re
+ class JobMatcher:
+     """Calculates how well a job matches user's profile."""
+     
++    # Words that turn a plausible title into a different job. Checked before any
++    # role-family match, because "Data Scientist" contains "data".
++    OFF_ROLE_WORDS = (
++        'scientist', 'engineer', 'developer', 'architect', 'consultant', 'technician',
++        'administrator', 'programmer', 'recruiter', 'tester', 'designer', 'auditor',
++        'accountant', 'sales', 'marketing executive', 'trainer', 'intern',
++    )
++    # The word that makes a title an analyst-type role.
++    HEAD_NOUNS = {'analyst', 'analysts', 'executive', 'specialist', 'associate'}
++    # "Executive" only counts in these families: "MIS Executive" yes, "Operations Executive" no.
++    EXECUTIVE_TOPICS = {'mis', 'reporting', 'analytics'}
++    # Topic words that decide which kind of analyst it is. Order matters only for scoring.
++    TOPIC_SCORES = (
++        (('data',), 95),
++        (('bi',), 95),
++        (('analytics',), 92),
++        (('mis',), 95),
++        (('reporting',), 95),
++        (('insights',), 88),
++        (('workforce',), 90),
++        (('wfm',), 90),
++        (('operations',), 85),
++    )
++    # Word-level expansions so word order and abbreviations stop mattering.
++    TITLE_EXPANSIONS = (
++        (r'\bmgmt\b', 'management'),
++        (r'\bmanagement information systems?\b', 'mis'),
++        (r'\bmis\b', 'mis'),
++        (r'\bbusiness intelligence\b', 'bi'),
++        (r'\bintelligence\b', 'bi'),
++        (r'\bpower\s*bi\b', 'bi'),
++        (r'\banalytics?\b', 'analytics'),
++        (r'\banalysis\b', 'analytics'),
++        (r'\breport(s|ing)?\b', 'reporting'),
++        (r'\breport\b', 'reporting'),
++        (r'\bsr\b', 'senior'),
++    )
++
+     def __init__(self, config_path='config/config.json'):
+         with open(config_path, 'r') as f:
+             self.config = json.load(f)
+@@ -91,6 +129,36 @@ class JobMatcher:
+             'tools': ['git', 'microsoft office', 'google sheets']
+         }
+     
++    @classmethod
++    def normalize_title(cls, title: str) -> str:
++        """Lower-case, expand abbreviations and drop punctuation so word order cannot hide a role."""
++        text = re.sub(r'[^a-z0-9+ ]+', ' ', str(title or '').lower())
++        text = re.sub(r'\s+', ' ', text).strip()
++        for pattern, replacement in cls.TITLE_EXPANSIONS:
++            text = re.sub(pattern, replacement, text)
++        return re.sub(r'\s+', ' ', text).strip()
++
++    @classmethod
++    def title_family(cls, title: str) -> tuple[int, str]:
++        """Return (score, family name) for a title, or (0, reason) when it is not a target role."""
++        text = cls.normalize_title(title)
++        words = set(text.split())
++        if not words:
++            return 0, ''
++        blocked = next((word for word in cls.OFF_ROLE_WORDS if cls._contains_term(text, word)), '')
++        if blocked:
++            return 0, f"a {blocked} role"
++        if not (words & cls.HEAD_NOUNS):
++            return 0, ''
++        for topics, score in cls.TOPIC_SCORES:
++            present = [topic for topic in topics if topic in words]
++            if not present:
++                continue
++            if words & {'executive'} and not (set(present) & cls.EXECUTIVE_TOPICS):
++                return 0, f"an {' + '.join(present)} executive role"
++            return score, ' + '.join(present)
++        return 0, ''
++
+     def should_exclude(self, job_title, job_description=''):
+         """Check if job should be excluded."""
+         text = f"{job_title} {job_description}".lower()
+@@ -169,9 +237,16 @@ class JobMatcher:
+                 if keyword in job_title_lower:
+                     title_score = max(title_score, score)
+         
+-        # Require an actual target-role title; title-only cards must not earn skills credit.
++        # Nothing matched the literal role phrases, so fall back to a word-level reading of
++        # the title. This is what stops "Analyst - Business Intelligence" or
++        # "Management Information System Executive" being thrown away as "outside target roles".
+         if title_score == 0:
+-            return 0, [], 'skip', 'Title is outside the target analyst/BI/MIS/reporting roles'
++            family_score, family = self.title_family(job_title)
++            if family_score == 0:
++                return 0, [], 'skip', (
++                    f"Title reads as {family or 'an unrelated role'}, not one of the target "
++                    f"analyst/BI/MIS/reporting families")
++            title_score = family_score
+         if self._contains_term(job_title_lower, 'junior'):
+             title_score = min(100, title_score + 10)
+         if self._contains_term(job_title_lower, 'analyst'):
+diff --git a/tests/test_safety.py b/tests/test_safety.py
+index ff2e416..21d4e80 100644
+--- a/tests/test_safety.py
++++ b/tests/test_safety.py
+@@ -1,4 +1,5 @@
+ import unittest
++from pathlib import Path
+ from unittest.mock import Mock, patch
+ 
+ from src.modules.email_parser import EmailParser
+@@ -146,3 +147,167 @@ Join WhatsApp: https://whatsapp.com/channel/example'''
+ 
+ if __name__ == '__main__':
+     unittest.main()
++
++
++class TitleFamilyTests(unittest.TestCase):
++    """Word order and abbreviations must not hide a target role — or invent one."""
++
++    @classmethod
++    def setUpClass(cls):
++        cls.matcher = JobMatcher('config/config.json')
++
++    def _recommendation(self, title, description=''):
++        return self.matcher.calculate_score(title, description)[2]
++
++    def test_business_intelligence_in_any_word_order_is_kept(self):
++        for title in ('Analyst - Business Intelligence', 'BI Analyst',
++                      'Business Intelligence Analyst', 'Analyst, Business Intelligence'):
++            self.assertNotEqual(self._recommendation(title), 'skip', title)
++
++    def test_spelled_out_mis_is_kept(self):
++        for title in ('Management Information System Executive',
++                      'Management Information Systems Analyst', 'MIS Executive', 'MIS Analyst'):
++            self.assertNotEqual(self._recommendation(title), 'skip', title)
++
++    def test_reporting_and_insights_titles_are_kept(self):
++        for title in ('Analyst, Client Reporting', 'IND_Analyst Cost Insights & Reporting',
++                      'Reporting Analyst', 'Reporting Executive', 'Insights Analyst'):
++            self.assertNotEqual(self._recommendation(title), 'skip', title)
++
++    def test_off_role_titles_are_still_skipped(self):
++        for title in ('Data Scientist', 'Data Engineer', 'Analytics Engineer',
++                      'Enterprise Resources Planning Technical Consultant',
++                      'MA&MR Analyst', 'Business Analyst', 'Healthcare Analytics',
++                      'Operations Executive (RNCC)'):
++            self.assertEqual(self._recommendation(title), 'skip', title)
++
++    def test_seniority_and_support_exclusions_still_win(self):
++        self.assertEqual(self._recommendation('Senior Data Analyst'), 'exclude')
++        self.assertEqual(self._recommendation('Customer Service Executive'), 'exclude')
++        self.assertEqual(self._recommendation('Walkin Drive - MIS- Sr. Analyst'), 'exclude')
++
++    def test_skip_reason_names_what_it_saw(self):
++        _, _, recommendation, reason = self.matcher.calculate_score('Data Scientist', '')
++        self.assertEqual(recommendation, 'skip')
++        self.assertIn('scientist', reason.lower())
++
++
++class DegradedSourceTests(unittest.TestCase):
++    """A revoked App Password must degrade one source, never fail the whole run."""
++
++    def test_authentication_failure_is_classified(self):
++        import imaplib
++        from src.modules.email_parser import EmailAuthError, EmailParser
++
++        parser = EmailParser()
++        parser.gmail_user = 'sam@example.com'
++        parser.gmail_app_password = 'x' * 16
++        parser.enabled = True
++        with patch('src.modules.email_parser.imaplib.IMAP4_SSL') as imap:
++            imap.return_value.login.side_effect = imaplib.IMAP4.error(
++                b'[AUTHENTICATIONFAILED] Invalid credentials (Failure)')
++            with self.assertRaises(EmailAuthError):
++                parser.connect()
++        self.assertIn('App Password', EmailAuthError.FIX)
++
++    def test_missing_credentials_return_no_jobs_instead_of_crashing(self):
++        from src.modules.email_parser import EmailParser
++
++        parser = EmailParser()
++        parser.gmail_user = ''
++        parser.gmail_app_password = ''
++        parser.enabled = False
++        self.assertEqual(parser.get_all_jobs(), [])
++        self.assertTrue(parser.errors)
++
++    def test_email_body_is_fetched_without_marking_it_read(self):
++        import imaplib
++        from src.modules.email_parser import EmailParser
++
++        parser = EmailParser()
++        parser.mail = Mock()
++        parser.mail.fetch.return_value = ('OK', [(b'1 (BODY[] {5}', b'From: naukri.com\r\n\r\n')])
++        parser.parse_email(b'1')
++        args = parser.mail.fetch.call_args[0]
++        self.assertIn('PEEK', args[1])
++
++    def test_warnings_keep_the_run_green_and_failures_do_not(self):
++        automation = JobAutomation.__new__(JobAutomation)
++        automation.failures = []
++        automation.warnings = ['Gmail rejected the App Password']
++        self.assertEqual(automation.exit_code(), 0)
++        automation.failures = ['Required Google Sheets connection failed']
++        self.assertEqual(automation.exit_code(), 1)
++
++    def test_step_summary_is_written_when_github_asks_for_one(self):
++        import os
++        import tempfile
++        automation = JobAutomation.__new__(JobAutomation)
++        automation.logger = Mock()
++        automation.stats = {'scanned': 12, 'saved': 2, 'review': 0, 'skipped': 9,
++                            'duplicates': 1, 'errors': 0}
++        automation.new_jobs = [{'title': 'Data Analyst', 'company': 'Acme',
++                                'url': 'https://example.com/job/1', 'location': 'Kolkata'}]
++        automation.warnings = ['Gmail rejected the App Password']
++        automation.failures = []
++        with tempfile.NamedTemporaryFile('r+', suffix='.md', delete=False) as handle:
++            path = handle.name
++        try:
++            with patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': path}):
++                automation.write_step_summary()
++            body = Path(path).read_text(encoding="utf-8")
++        finally:
++            os.unlink(path)
++        self.assertIn('SAM Career discovery', body)
++        self.assertIn('Data Analyst', body)
++        self.assertIn('App Password', body)
++        self.assertIn('No application was submitted automatically', body)
++        self.assertNotIn('Applied', body)
++
++
++class DegradedRunTests(unittest.TestCase):
++    """End-to-end: a rejected App Password must not turn the hourly run red."""
++
++    def _automation(self):
++        automation = JobAutomation.__new__(JobAutomation)
++        automation.logger = Mock()
++        automation.stats = {'scanned': 0, 'saved': 0, 'review': 0, 'skipped': 0,
++                            'duplicates': 0, 'errors': 0}
++        automation.failures = []
++        automation.warnings = []
++        automation.new_jobs = []
++        automation.linkedin = Mock(errors=[])
++        automation.telegram_source = Mock(errors=[], successful_channels=6,
++                                          scanned_posts=10, collect_public=lambda **_: [])
++        automation.telegram_inbox = Mock(collect_forwarded=lambda: [])
++        automation.email_parser = Mock(errors=[])
++
++        def no_email(**_kwargs):
++            from src.modules.email_parser import EmailAuthError
++            automation.email_parser.errors = []
++            raise EmailAuthError('Gmail rejected the credentials')
++
++        automation.email_parser.get_all_jobs.side_effect = no_email
++        automation.notifier = Mock()
++        automation.sheets = FakeSheets()
++        return automation
++
++    def test_gmail_auth_failure_is_a_warning_and_the_run_stays_green(self):
++        automation = self._automation()
++        automation.run_email_search()
++        self.assertEqual(len(automation.warnings), 1)
++        self.assertEqual(automation.failures, [])
++        self.assertEqual(automation.exit_code(), 0)
++        self.assertIn('skipped', automation.warnings[0].lower())
++        self.assertIn('gmail', automation.warnings[0].lower())
++
++    def test_summary_still_goes_out_when_a_source_is_degraded(self):
++        automation = self._automation()
++        automation.run_email_search()
++        automation.send_telegram_summary()
++        automation.notifier.send_summary.assert_called_once()
++
++    def test_required_source_failure_is_still_red(self):
++        automation = self._automation()
++        automation._fail('Required Google Sheets connection failed')
++        self.assertEqual(automation.exit_code(), 1)
+-- 
+2.39.5
+

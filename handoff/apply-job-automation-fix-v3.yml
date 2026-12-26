@@ -1,0 +1,43 @@
+# v3 applier — the one that works with a default GITHUB_TOKEN.
+#
+# Why v1 and v2 were rejected:
+#   ! [remote rejected] (refusing to allow a GitHub App to create or update workflow
+#     `.github/workflows/job_automation.yml` without `workflows` permission)
+# The patch edited a workflow file, and GITHUB_TOKEN is never allowed to push workflow
+# changes. v3 uses a code-only patch and strips any .github/workflows change as a guard.
+#
+# Install: job-automation → the file .github/workflows/apply-discovery-fix.yml → pencil
+# (Edit) → select all → replace with this → Commit changes (directly to main).
+# Then: Actions → "Apply discovery fix" → Run workflow.
+name: Apply discovery fix
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Apply the verified code-only patch
+        run: |
+          curl -fsSL -o /tmp/f.patch https://raw.githubusercontent.com/soumyadip-admin/sam-career-studio/main/handoff/job-automation-fix-code.patch
+          git apply /tmp/f.patch
+          # GitHub refuses to let GITHUB_TOKEN touch workflow files; this patch has none,
+          # and this line guarantees it even if the patch changes later.
+          git checkout -- .github/workflows || true
+          git status --short
+      - name: Prove the fix with the test suite
+        run: |
+          pip install -q -r requirements.txt
+          python -m unittest discover -s tests -v
+      - name: Push a branch
+        run: |
+          git config user.name "SAM discovery fix"
+          git config user.email "actions@users.noreply.github.com"
+          git checkout -b fix/discovery
+          git add -A
+          git commit -m "Fix the red hourly run: Gmail auth is a warning, real target titles stop being skipped"
+          git push -u origin fix/discovery
