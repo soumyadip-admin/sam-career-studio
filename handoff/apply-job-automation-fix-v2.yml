@@ -1,0 +1,60 @@
+# v2 applier: applies the fix on a branch and opens a pull request.
+# Use this instead of v1 when "git push origin HEAD:main" is rejected (protected main
+# branch, or a workflow token without write access). A PR works either way: you click Merge.
+#
+# Install: job-automation → Add file → Create new file →
+#   .github/workflows/apply-discovery-fix.yml  → paste this → Commit to main.
+# Then: Actions → "Apply discovery fix" → Run workflow.
+name: Apply discovery fix
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: apply-discovery-fix
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Download and apply the patch
+        run: |
+          curl -fsSL -o /tmp/fix.patch \
+            https://raw.githubusercontent.com/soumyadip-admin/sam-career-studio/main/handoff/job-automation-fix.patch
+          echo "patch bytes: $(wc -c < /tmp/fix.patch)"
+          git apply --check /tmp/fix.patch
+          git apply /tmp/fix.patch
+          git status --short
+          git diff --stat
+
+      - name: Prove the fix with the test suite
+        run: |
+          pip install -q -r requirements.txt
+          python -m unittest discover -s tests -v
+
+      - name: Push a branch and open a pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -x
+          git config user.name "SAM discovery fix"
+          git config user.email "actions@users.noreply.github.com"
+          git checkout -b fix/discovery-fix
+          git add -A
+          git commit -m "Fix the red hourly run: Gmail auth is a warning, real target titles stop being skipped"
+          git push -u origin fix/discovery-fix
+          gh pr create --base main --head fix/discovery-fix \
+            --title "Fix the red hourly run: Gmail auth is a warning, real target titles stop being skipped" \
+            --body "Applies handoff/job-automation-fix.patch: degraded Gmail becomes a warning instead of a red run, titles are matched by word rather than exact phrase (9 valid roles recovered), mail is read with BODY.PEEK, LinkedIn 429s back off, and every run writes a step summary. 27 tests pass." \
+            || echo "A pull request for fix/discovery-fix already exists"
