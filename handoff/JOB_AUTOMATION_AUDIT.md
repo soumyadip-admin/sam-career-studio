@@ -111,3 +111,39 @@ opened. It now prints that only when the connection actually succeeded.
 3. Optionally bump the two action versions and add the Gmail pre-check step by web edit (issue 3).
 4. Watch the next scheduled run at minute 17; expect green, no ❌ annotation after the cleanup patch,
    and `Connected to Gmail in read-only mode` after step 1.
+
+## Update — run #594 (after the App Password was replaced at ~07:37 UTC)
+
+Run **#594 = `51918670680`, success, 2 m 54 s**, steps 1–9 all `success`, including
+**`Run public job discovery`**.
+
+The four annotations on that run are labelled with the step that printed them:
+
+| Annotation | Emitted by | Real meaning |
+|---|---|---|
+| ❌ `Required Google Sheets connection failed` | **Run safety tests** (step 5) | a unit test that asserts a required-source failure turns the run red |
+| ⚠️ `Gmail rejected the credentials` ×2 | **Run safety tests** (step 5) | two unit tests that fake a revoked password |
+| ⚠️ Node.js 20 deprecated | runner | actions pinned to Node 20 |
+
+None of them came from step 9. That is why a green run still looked broken: the test suite prints
+the same `::error::` / `::warning::` strings the production code prints, and GitHub converts every
+such line in a step log into a run annotation.
+
+**Decisive check, no guessing:** the step summary ends with
+`**Saved jobs:** N · **Warnings:** N · **Failures:** 0` and, only when there is something to report,
+a `### Sources that need attention` list. `Warnings: 0` on a run after the password change means the
+IMAP login succeeded.
+
+### Stop the noise for good — two options
+
+1. Apply `handoff/job-automation-cleanup.patch` (tests capture stdout; the suite emits zero
+   annotation lines). Verified on `main@9fbe50a`: 28 tests, no workflow files touched.
+2. Or a one-line web edit to `.github/workflows/job_automation.yml` — replace the test step's command
+   (line 48) with:
+
+```yaml
+        run: set -o pipefail; python -m unittest discover -s tests 2>&1 | sed '/^::/d'
+```
+
+   `sed` strips only the annotation lines, `pipefail` keeps the tests' exit code, so a real test
+   failure still turns the run red.
