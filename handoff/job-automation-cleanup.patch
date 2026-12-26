@@ -1,0 +1,140 @@
+From 18cd18fca9231bbc69b924ef450801041f4d978a Mon Sep 17 00:00:00 2001
+From: "arena-ai-coding-agent[bot]"
+ <298482267+arena-ai-coding-agent[bot]@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 07:52:51 +0000
+Subject: [PATCH] Stop the test suite painting annotations on green runs;
+ honest 'no alerts' line
+
+A green discovery run still showed a red annotation 'Required Google Sheets
+connection failed'. It came from the tests: they exercise the ::error:: and ::warning::
+printers, and GitHub turns any such line in a step log into a run annotation. The tests
+now capture stdout and assert the text instead of leaking it.
+
+Also:
+- run_email_search no longer prints 'No Naukri alerts matched' when the mailbox never
+  opened; the warning that follows says what actually happened.
+- repeated _warn() calls for the same cause annotate once.
+- lint: drop unused os import and two dead locals.
+
+28 tests pass, and the suite now prints no ::error::/::warning:: lines at all.
+---
+ main.py                     |  7 ++++++-
+ scripts/gmail_diagnostic.py |  1 -
+ src/modules/matcher.py      |  1 -
+ tests/test_safety.py        | 30 +++++++++++++++++++++++++++---
+ 4 files changed, 33 insertions(+), 6 deletions(-)
+
+diff --git a/main.py b/main.py
+index c8a3b5e..6a67770 100644
+--- a/main.py
++++ b/main.py
+@@ -61,6 +61,9 @@ class JobAutomation:
+ 
+     def _warn(self, message: str, fix: str = ""):
+         """An optional source degraded. Say it plainly, keep the run green, never hide it."""
++        if message in self.warnings:      # one annotation per cause, not one per call site
++            self.logger.warning(message)
++            return
+         self.warnings.append(message)
+         self.logger.warning(message)
+         suffix = f" Fix: {fix}" if fix else ""
+@@ -175,7 +178,9 @@ class JobAutomation:
+             jobs = self.email_parser.get_all_jobs(days_back=1, max_emails=30)
+             for job in jobs:
+                 self.process_job(job)
+-            if not jobs:
++            if not jobs and not self.email_parser.errors:
++                # Only claim "nothing to read" when the mailbox actually opened. Otherwise the
++                # warning below explains why the source was skipped.
+                 print("ℹ️ No Naukri alerts matched in the last 24 hours")
+             for error in self.email_parser.errors:
+                 self._warn(error)
+diff --git a/scripts/gmail_diagnostic.py b/scripts/gmail_diagnostic.py
+index 647a69f..6eedfd2 100644
+--- a/scripts/gmail_diagnostic.py
++++ b/scripts/gmail_diagnostic.py
+@@ -14,7 +14,6 @@ fix when the mailbox refuses the credentials. It never marks mail read and never
+ """
+ from __future__ import annotations
+ 
+-import os
+ import sys
+ from pathlib import Path
+ 
+diff --git a/src/modules/matcher.py b/src/modules/matcher.py
+index 3c74cb2..fdb4f97 100644
+--- a/src/modules/matcher.py
++++ b/src/modules/matcher.py
+@@ -190,7 +190,6 @@ class JobMatcher:
+         """Calculate enhanced match score."""
+         job_title_lower = job_title.lower()
+         job_desc_lower = job_description.lower() if job_description else ''
+-        combined_text = f"{job_title_lower} {job_desc_lower}"
+         
+         # Step 1: Check exclusions
+         excluded, reason = self.should_exclude(job_title, job_description)
+diff --git a/tests/test_safety.py b/tests/test_safety.py
+index 21d4e80..fe67a16 100644
+--- a/tests/test_safety.py
++++ b/tests/test_safety.py
+@@ -1,3 +1,5 @@
++import contextlib
++import io
+ import unittest
+ from pathlib import Path
+ from unittest.mock import Mock, patch
+@@ -11,6 +13,19 @@ from src.modules.telegram_source import TelegramJobSource
+ from main import JobAutomation
+ 
+ 
++def quiet(callable_):
++    """Run a callable with stdout captured.
++
++    These tests exercise `::error::` / `::warning::` printers. GitHub turns any such line in a
++    step's output into a run annotation, so a passing test would otherwise paint a red
++    "Required Google Sheets connection failed" on an otherwise green run.
++    """
++    buffer = io.StringIO()
++    with contextlib.redirect_stdout(buffer):
++        result = callable_()
++    return result, buffer.getvalue()
++
++
+ class FakeSheets:
+     def __init__(self):
+         self.saved = []
+@@ -294,7 +309,9 @@ class DegradedRunTests(unittest.TestCase):
+ 
+     def test_gmail_auth_failure_is_a_warning_and_the_run_stays_green(self):
+         automation = self._automation()
+-        automation.run_email_search()
++        _, printed = quiet(automation.run_email_search)
++        self.assertIn("::warning", printed)
++        self.assertNotIn("::error", printed)
+         self.assertEqual(len(automation.warnings), 1)
+         self.assertEqual(automation.failures, [])
+         self.assertEqual(automation.exit_code(), 0)
+@@ -303,11 +320,18 @@ class DegradedRunTests(unittest.TestCase):
+ 
+     def test_summary_still_goes_out_when_a_source_is_degraded(self):
+         automation = self._automation()
+-        automation.run_email_search()
++        quiet(automation.run_email_search)
+         automation.send_telegram_summary()
+         automation.notifier.send_summary.assert_called_once()
+ 
+     def test_required_source_failure_is_still_red(self):
+         automation = self._automation()
+-        automation._fail('Required Google Sheets connection failed')
++        _, printed = quiet(lambda: automation._fail('Required Google Sheets connection failed'))
++        self.assertIn("::error", printed)
+         self.assertEqual(automation.exit_code(), 1)
++
++    def test_repeated_warnings_are_annotated_once(self):
++        automation = self._automation()
++        printed = quiet(lambda: [automation._warn('same cause'), automation._warn('same cause')])[1]
++        self.assertEqual(printed.count('::warning'), 1)
++        self.assertEqual(len(automation.warnings), 1)
+-- 
+2.39.5
+
