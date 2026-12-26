@@ -1,0 +1,43 @@
+# One-time helper: applies the job-automation fix patch and pushes it to main.
+# How to use: GitHub → soumyadip-admin/job-automation → Add file → Create new file
+#   name it exactly  .github/workflows/apply-discovery-fix.yml
+#   paste this file, Commit changes, then Actions → "Apply discovery fix" → Run workflow.
+# You can delete this workflow file afterwards.
+name: Apply discovery fix
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apply-discovery-fix
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Download the patch
+        run: |
+          curl -fsSL -o /tmp/fix.patch \
+            https://raw.githubusercontent.com/soumyadip-admin/sam-career-studio/main/handoff/job-automation-fix.patch
+          echo "Downloaded $(wc -c < /tmp/fix.patch) bytes"
+
+      - name: Apply the patch
+        run: |
+          git apply --check /tmp/fix.patch
+          git apply /tmp/fix.patch
+          git status --short
+          git diff --stat
+
+      - name: Commit and push to main
+        run: |
+          git config user.name "SAM discovery fix"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git commit -m "Fix the red hourly run: Gmail auth is a warning, real target titles stop being skipped"
+          git push origin HEAD:main
