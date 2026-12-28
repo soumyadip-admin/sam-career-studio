@@ -19,6 +19,10 @@ from init_db import PORTALS, init_db
 
 LOWER_COMPETITION = {"Hirist", "iimjobs", "Weekday", "National Career Service"}
 
+# These three publish schema.org JobPosting data that scanner.STRUCTURED_PAGE_SOURCES reads,
+# so they are live sources. NCS publishes nothing machine-readable and stays a launcher.
+STRUCTURED_FEEDS = {"Hirist", "iimjobs", "Weekday"}
+
 HUB_LINKS = (
     "randstad.in/jobs/",
     "teamlease.com/jobs/",
@@ -73,6 +77,9 @@ class PortalMatrixTests(unittest.TestCase):
                 continue
             if item["name"] == "Instahyre":
                 self.assertEqual(item["coverage_label"], "Live feed · age unavailable")
+            elif item["name"] in STRUCTURED_FEEDS:
+                self.assertEqual(item["coverage_label"], "Live feed · schema.org")
+                self.assertIn("schema.org", item["coverage_note"])
             elif item["live_ingestion"]:
                 self.assertEqual(item["coverage_label"], "Live dated feed")
             else:
@@ -103,8 +110,10 @@ class PortalMatrixTests(unittest.TestCase):
     def test_coverage_metadata_matches_the_matrix(self):
         coverage = self.client.get("/api/scraper/status").json()["coverage"]
         self.assertEqual(coverage["target_portals"], 15)
-        for name in LOWER_COMPETITION:
-            self.assertIn(name, coverage["search_only_portals"])
+        self.assertIn("National Career Service", coverage["search_only_portals"])
+        for name in STRUCTURED_FEEDS:
+            self.assertNotIn(name, coverage["search_only_portals"])
+            self.assertTrue(any(name in entry for entry in coverage["live_target_portals"]))
         self.assertEqual(len(coverage["guided_hub"]), 9)
 
 

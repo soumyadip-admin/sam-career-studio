@@ -52,12 +52,14 @@ PORTALS = [
     ("Shine", "https://www.shine.com/job-search/{role_slug}-jobs-in-{location_slug}", "shine", 1),
     ("SimplyHired India", "https://www.simplyhired.co.in/search?q={role}&l={location}", "search", 0),
     # Lower-competition channels added after the Dec 2026 portal research
-    # (handoff/JOB_PORTALS_RESEARCH_2026.md). None of these four publish an unauthenticated
-    # dated listings feed, so they are honest search launchers, not live sources. Hirist has
-    # no working query-string search: its data-analytics board is the exact page verified.
-    ("Hirist", "https://www.hirist.tech/c/data-analytics-bi-jobs.html", "search", 0),
-    ("iimjobs", "https://www.iimjobs.com/search/{role_slug}-jobs", "search", 0),
-    ("Weekday", "https://www.weekday.works/jobs/{role_slug}-jobs-in-{location_slug}", "search", 0),
+    # (handoff/JOB_PORTALS_RESEARCH_2026.md). Hirist, iimjobs and Weekday publish schema.org
+    # JobPosting data that scanner.STRUCTURED_PAGE_SOURCES reads (robots.txt allows those
+    # pages; the declared crawl delay is honoured), so they are live sources. NCS publishes
+    # no such data and stays a search launcher. Hirist has no working query-string search:
+    # its data-analytics board is the exact page verified.
+    ("Hirist", "https://www.hirist.tech/c/data-analytics-bi-jobs.html", "search", 1),
+    ("iimjobs", "https://www.iimjobs.com/search/{role_slug}-jobs", "search", 1),
+    ("Weekday", "https://www.weekday.works/jobs/{role_slug}-jobs-in-{location_slug}", "search", 1),
     ("National Career Service", "https://ncs.gov.in/job-listing", "search", 0),
     # Renders as a card in the grid and scrolls to the in-page hub of verified staffing
     # firms and employer career portals (see the #careersHub panel in templates/index.html).
