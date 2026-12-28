@@ -252,11 +252,18 @@ async function loadRoles() {
 async function loadPortals() {
   const role = $('#portalRole').value || 'Data Analyst', locationValue = $('#portalLocation').value || 'Bangalore';
   state.portals = await api(`/api/portals?role=${encodeURIComponent(role)}&location=${encodeURIComponent(locationValue)}`);
-  $('#portalGrid').innerHTML = state.portals.map((p, i) => `
-    <a class="portal-card" href="${safeUrl(p.search_url)}" target="_blank" rel="noopener" title="Open ${esc(p.name)} search">
+  // The hub row is not an external site: it scrolls to the verified employer/staffing panel below.
+  $('#portalGrid').innerHTML = state.portals.map((p, i) => {
+    const hub = p.adapter === 'hub';
+    const href = hub ? '#careersHub' : safeUrl(p.search_url);
+    const link = hub ? ' data-hub="1"' : ' target="_blank" rel="noopener"';
+    return `
+    <a class="portal-card" href="${href}"${link} title="${hub ? 'Jump to the careers & staffing hub' : `Open ${esc(p.name)} search`}">
       <div class="portal-card-head"><b>${String(i+1).padStart(2,'0')} · ${esc(p.name)}</b><span class="coverage-badge ${p.live_ingestion ? 'live' : ''}">${esc(p.coverage_label)}</span></div>
-      <small>${esc(p.coverage_note)} ↗</small>
-    </a>`).join('');
+      <small>${esc(p.coverage_note)}${hub ? ' ↓' : ' ↗'}</small>
+    </a>`;
+  }).join('');
+  const counter = $('#portalCount'); if (counter) counter.textContent = String(state.portals.length);
 }
 
 async function loadLiveJobs() {

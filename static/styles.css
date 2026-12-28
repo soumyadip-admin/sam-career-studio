@@ -362,3 +362,14 @@ footer{min-height:120px;border-top:1px solid var(--line);padding:35px clamp(20px
 #insightSelfcheck .btn{margin-top:10px}
 .letter-review{border-top:1px dashed var(--line);padding-top:6px;margin-top:6px}
 .selfcheck-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+
+/* Careers & staffing hub -------------------------------------------- */
+.hub-group{margin-top:14px}
+.hub-group h4{margin:0 0 8px;font:8px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--dim)}
+.hub-links{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
+.hub-link{border:1px solid var(--line);background:rgba(255,255,255,.022);padding:11px 13px;border-radius:11px;font-size:11px;display:flex;flex-direction:column;gap:4px;transition:.2s;min-width:0}
+.hub-link:hover{border-color:var(--line-hot);transform:translateY(-2px);background:rgba(255,118,43,.04)}
+.hub-link span{color:#686a71;font-size:8px;line-height:1.5}
+.hub-note{margin:14px 0 0;color:var(--dim);font-size:9px;line-height:1.7}
+@media(max-width:880px){.hub-links{grid-template-columns:1fr 1fr}}
+@media(max-width:600px){.hub-links{grid-template-columns:1fr}}
