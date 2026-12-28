@@ -353,6 +353,9 @@ def portals(role: str = "Data Analyst", location: str = "Bangalore"):
         if item["name"] == "Instahyre":
             item["coverage_label"] = "Live feed · age unavailable"
             item["coverage_note"] = "Public API is current but does not expose posting dates; hidden from the strict 72-hour view."
+        elif item["adapter"] == "hub":
+            item["coverage_label"] = "Guided hub"
+            item["coverage_note"] = "Opens the in-page hub of verified staffing firms and employer career portals."
         elif item["live_ingestion"]:
             item["coverage_label"] = "Live dated feed"
             item["coverage_note"] = "Public results are ingested with source-provided age/date."
@@ -702,10 +705,11 @@ def scanner_status():
             "schedule": "Hourly; scheduler checks every 5 minutes", "freshness_window": "72 hours",
             "filters": {"call_center_and_bpo_process": "excluded", "salary_cap": "none", "alert_mode": "dashboard only"},
             "coverage": {
-                "target_portals": 10,
+                "target_portals": 15,
                 "live_target_portals": ["LinkedIn public results", "Naukri public results", "Indeed India public results", "Glassdoor India public results", "Shine public results", "Instahyre public API (age not supplied)"],
                 "supplemental_public_feeds": ["Public Google Job Application Tracker (posting age unavailable)", "Direct employer Lever/Greenhouse boards", "Remotive", "Jobicy", "Arbeitnow", "RemoteOK", "Himalayas"],
-                "search_only_portals": ["Foundit", "Cutshort", "Wellfound", "SimplyHired India"],
+                "search_only_portals": ["Foundit", "Cutshort", "Wellfound", "SimplyHired India", "Hirist", "iimjobs", "Weekday", "National Career Service"],
+                "guided_hub": ["Randstad India", "TeamLease", "Artech", "Amazon Jobs", "Walmart Careers", "Wells Fargo Jobs", "HSBC Careers", "Standard Chartered Careers", "IBM Careers"],
                 "why_search_only": "These sites currently block unattended access or provide no unauthenticated public dated-listings API. No login/CAPTCHA bypass is attempted."
             }}
 

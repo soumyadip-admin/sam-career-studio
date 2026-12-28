@@ -51,6 +51,17 @@ PORTALS = [
     ("Wellfound", "https://wellfound.com/jobs?q={role}", "search", 0),
     ("Shine", "https://www.shine.com/job-search/{role_slug}-jobs-in-{location_slug}", "shine", 1),
     ("SimplyHired India", "https://www.simplyhired.co.in/search?q={role}&l={location}", "search", 0),
+    # Lower-competition channels added after the Dec 2026 portal research
+    # (handoff/JOB_PORTALS_RESEARCH_2026.md). None of these four publish an unauthenticated
+    # dated listings feed, so they are honest search launchers, not live sources. Hirist has
+    # no working query-string search: its data-analytics board is the exact page verified.
+    ("Hirist", "https://www.hirist.tech/c/data-analytics-bi-jobs.html", "search", 0),
+    ("iimjobs", "https://www.iimjobs.com/search/{role_slug}-jobs", "search", 0),
+    ("Weekday", "https://www.weekday.works/jobs/{role_slug}-jobs-in-{location_slug}", "search", 0),
+    ("National Career Service", "https://ncs.gov.in/job-listing", "search", 0),
+    # Renders as a card in the grid and scrolls to the in-page hub of verified staffing
+    # firms and employer career portals (see the #careersHub panel in templates/index.html).
+    ("Careers & staffing hub", "#careersHub", "hub", 0),
 ]
 
 PROJECTS = [
@@ -498,7 +509,7 @@ CREATE TABLE IF NOT EXISTS recruiter_contacts (
     con.commit()
     con.close()
     print(f"Initialized {DB_PATH}")
-    print("Seeded: 10 portals, 16 active domain-transition roles, 16 projects, 8 skills and 10 interview questions; obsolete demo job cards removed.")
+    print("Seeded: 15 portals, 16 active domain-transition roles, 16 projects, 8 skills and 10 interview questions; obsolete demo job cards removed.")
 
 
 if __name__ == "__main__":

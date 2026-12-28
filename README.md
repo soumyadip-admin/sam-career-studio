@@ -5,7 +5,7 @@ A responsive, source-aware career command center for **Soumyadip Sarkar (Sam)**.
 ## What is implemented
 
 - **Premium cyber-dark interface** with a locally served Three.js 3D orbit/particle background.
-- **10-portal search matrix** across profile-fit non-call-centre roles and four target locations.
+- **15-portal search matrix** (plus an in-page careers & staffing hub) across profile-fit non-call-centre roles and four target locations.
 - **Hourly job scanner** with a past-24-hours default view, optional 72-hour view, run history, URL deduplication, provenance and automatic expiry.
 - **Deduplicated public Google Sheet supplement:** recent rows from the supplied Job Application Tracker are imported as age-unknown tracker events, never misrepresented as freshly posted vacancies.
 - **Android-installable PWA:** manifest, app icons, service worker, install control, cached read access and a device-side CRM cache for travel use.
