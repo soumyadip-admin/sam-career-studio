@@ -6,6 +6,10 @@ A responsive, source-aware career command center for **Soumyadip Sarkar (Sam)**.
 
 - **Premium cyber-dark interface** with a locally served Three.js 3D orbit/particle background.
 - **15-portal search matrix** (plus an in-page careers & staffing hub) across profile-fit non-call-centre roles and four target locations.
+- **Nine live sources, six launchers.** Hirist, iimjobs and Weekday are read through the schema.org
+  JobPosting data they publish for search engines (robots.txt allows those pages; the declared
+  crawl delay is honoured). A page that stops publishing that data reports an explicit error in the
+  scanner run log instead of quietly going empty.
 - **Hourly job scanner** with a past-24-hours default view, optional 72-hour view, run history, URL deduplication, provenance and automatic expiry.
 - **Deduplicated public Google Sheet supplement:** recent rows from the supplied Job Application Tracker are imported as age-unknown tracker events, never misrepresented as freshly posted vacancies.
 - **Android-installable PWA:** manifest, app icons, service worker, install control, cached read access and a device-side CRM cache for travel use.

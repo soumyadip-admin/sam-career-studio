@@ -643,6 +643,156 @@ async def himalayas_jobs(client: httpx.AsyncClient) -> tuple[list[dict], list[st
         return [], [f"Himalayas: {type(exc).__name__}: {str(exc)[:160]}"]
 
 
+# ---------------------------------------------------------------------------
+# Structured-data sources.
+#
+# Hirist, iimjobs and Weekday publish no listings API, but they do publish schema.org
+# JobPosting JSON-LD so that search engines can index their vacancies, and their
+# robots.txt allows these public search pages. We therefore read that public structured
+# data only: one request per page, the declared crawl delay honoured (iimjobs and Hirist
+# ask for 10s, Weekday for 1s), no login, no CAPTCHA or bot-protection bypass. When a page
+# stops publishing JobPosting data the source reports an explicit error instead of
+# silently returning nothing, so a layout change is visible in the run log.
+# ---------------------------------------------------------------------------
+STRUCTURED_PAGE_SOURCES: dict[str, dict] = {
+    "iimjobs": {
+        "delay": 10.0,
+        "role": "Data Analyst / MIS",
+        "provenance": "iimjobs public search page · schema.org JobPosting data",
+        "pages": (
+            "https://www.iimjobs.com/search/data-analyst-jobs",
+            "https://www.iimjobs.com/search/mis-analyst-jobs",
+        ),
+    },
+    "Hirist": {
+        "delay": 10.0,
+        "role": "Data Analytics",
+        "provenance": "Hirist data-analytics board · schema.org JobPosting data",
+        "pages": ("https://www.hirist.tech/c/data-analytics-bi-jobs.html",),
+    },
+    "Weekday": {
+        "delay": 1.0,
+        "role": "Data Analyst / MIS",
+        "provenance": "Weekday public jobs page · schema.org JobPosting data",
+        "pages": (
+            "https://www.weekday.works/jobs/data-analyst-jobs-in-bangalore",
+            "https://www.weekday.works/jobs/data-analyst-jobs-in-hyderabad",
+        ),
+    },
+}
+
+
+def _walk_json_ld(node: object, depth: int = 0):
+    """Yield every schema.org JobPosting inside one JSON-LD document, however nested."""
+    if depth > 8 or node is None:
+        return
+    if isinstance(node, list):
+        for entry in node:
+            yield from _walk_json_ld(entry, depth + 1)
+        return
+    if not isinstance(node, dict):
+        return
+    types = node.get("@type")
+    types = types if isinstance(types, list) else [types]
+    if any(str(kind).lower() == "jobposting" for kind in types if kind):
+        yield node
+        return
+    for key in ("@graph", "itemListElement", "item", "mainEntity", "hasPart"):
+        if key in node:
+            yield from _walk_json_ld(node[key], depth + 1)
+
+
+def extract_json_ld_jobpostings(page_html: str) -> list[dict]:
+    """Pull JobPosting objects out of a page's JSON-LD blocks; ignore anything malformed."""
+    postings: list[dict] = []
+    soup = BeautifulSoup(page_html or "", "html.parser")
+    for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
+        raw = script.string or script.get_text() or ""
+        if not raw.strip():
+            continue
+        try:
+            data = json.loads(raw.strip())
+        except (json.JSONDecodeError, ValueError):
+            continue
+        postings.extend(_walk_json_ld(data))
+    return postings
+
+
+def _json_ld_location(place: object) -> str:
+    entries = place if isinstance(place, list) else [place]
+    labels: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        address = entry.get("address")
+        if isinstance(address, dict):
+            parts = [clean(address.get(key)) for key in ("addressLocality", "addressRegion", "addressCountry")]
+            label = ", ".join(part for part in parts if part)
+        else:
+            label = clean(address)
+        if label and label not in labels:
+            labels.append(label)
+    return " · ".join(labels)
+
+
+def json_ld_job(source: str, node: dict, role_query: str, provenance: str) -> dict | None:
+    """Map one schema.org JobPosting to the scanner's job shape, or None if unusable."""
+    url = clean(node.get("url") or node.get("@id"))
+    title = clean(node.get("title") or node.get("name"))
+    if not title or not url.startswith("http"):
+        return None
+    organisation = node.get("hiringOrganization") or {}
+    company = clean(organisation.get("name")) if isinstance(organisation, dict) else clean(organisation)
+    location = _json_ld_location(node.get("jobLocation"))
+    if not location and str(node.get("jobLocationType") or "").upper() == "TELECOMMUTE":
+        location = "Remote (worldwide)"
+    salary = None
+    base = node.get("baseSalary")
+    if isinstance(base, dict):
+        value = base.get("value") or {}
+        if isinstance(value, dict) and value.get("value"):
+            amount = f"{value.get('minValue') or value.get('value')}"
+            if value.get("maxValue") and value.get("maxValue") != value.get("value"):
+                amount += f"–{value.get('maxValue')}"
+            salary = f"{amount} {value.get('unitText') or ''}".strip()
+        elif isinstance(value, (int, float)):
+            salary = str(value)
+    employment = node.get("employmentType")
+    if isinstance(employment, list):
+        employment = employment[0] if employment else None
+    return normal_job(
+        source=source, external_id=stable_id(source, url), title=title, company=company,
+        location=location, role_query=role_query,
+        description=strip_html(node.get("description"))[:4000], url=url,
+        posted_at=node.get("datePosted") or node.get("dateModified"),
+        salary_text=salary, employment_type=clean(employment) or None, provenance=provenance,
+    )
+
+
+async def structured_source_jobs(client: httpx.AsyncClient, source: str) -> tuple[list[dict], list[str]]:
+    """Read one structured-data source: one request per declared page, delay respected."""
+    config = STRUCTURED_PAGE_SOURCES[source]
+    jobs: list[dict] = []
+    errors: list[str] = []
+    for index, page in enumerate(config["pages"]):
+        try:
+            if index:
+                await asyncio.sleep(config["delay"])
+            response = await client.get(page, headers={"Accept": "text/html,application/xhtml+xml"})
+            response.raise_for_status()
+            postings = extract_json_ld_jobpostings(response.text)
+            if not postings:
+                errors.append(f"{source}: no JobPosting structured data at {page} — page layout may have changed")
+                continue
+            for node in postings:
+                job = json_ld_job(source, node, config["role"], config["provenance"])
+                if job:
+                    jobs.append(job)
+        except Exception as exc:
+            errors.append(f"{source}/{urlsplit(page).path.strip('/') or 'page'}: {type(exc).__name__}: {str(exc)[:120]}")
+    return jobs, errors
+
+
 async def github_project_trends(client: httpx.AsyncClient) -> tuple[int, list[str]]:
     query = '"data analyst" portfolio (sql OR powerbi OR python) in:name,description,readme'
     try:
@@ -821,6 +971,10 @@ async def run_full_scan() -> dict:
                     ("RemoteOK", lambda: remoteok_jobs(client)),
                     ("Himalayas", lambda: himalayas_jobs(client)),
                     ("Employer Direct", lambda: employer_board_jobs(client)),
+                    # Schema.org JobPosting sources. Each is isolated: a layout change on one
+                    # site names itself in the error log instead of hiding the others.
+                    *[(name, (lambda name=name: structured_source_jobs(client, name)))
+                      for name in STRUCTURED_PAGE_SOURCES],
                 ]
                 for label, fetcher in source_fetchers:
                     try:
@@ -842,11 +996,12 @@ async def run_full_scan() -> dict:
             completed = utcnow()
             status = "completed" if succeeded >= 8 and seen > 0 else "partial"
             con = db()
-            con.execute("""UPDATE scanner_runs SET completed_at=?,status=?,sources_attempted=13,
+            con.execute("""UPDATE scanner_runs SET completed_at=?,status=?,sources_attempted=16,
                         sources_succeeded=?,jobs_seen=?,jobs_new=?,error_log=? WHERE id=?""",
                         (completed, status, succeeded, seen, new, "\n".join(errors)[:8000], run_id))
             con.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('last_scan_at',?,?)", (completed, completed))
-            live_named = {"LinkedIn", "Naukri", "Indeed India", "Instahyre", "Glassdoor India", "Shine"}
+            live_named = {"LinkedIn", "Naukri", "Indeed India", "Instahyre", "Glassdoor India", "Shine",
+                          *STRUCTURED_PAGE_SOURCES}
             for name in live_named:
                 label = "live_public_feed" if name != "Instahyre" else "live_public_feed_age_unknown"
                 con.execute("UPDATE portals SET last_status=?,last_checked_at=? WHERE name=?", (label, completed, name))
@@ -859,7 +1014,7 @@ async def run_full_scan() -> dict:
                     "excluded": excluded, "sources_succeeded": succeeded, "errors": errors[:8]}
         except Exception as exc:
             completed = utcnow(); message = f"{type(exc).__name__}: {str(exc)[:1000]}"
-            con = db(); con.execute("""UPDATE scanner_runs SET completed_at=?,status='failed',sources_attempted=13,
+            con = db(); con.execute("""UPDATE scanner_runs SET completed_at=?,status='failed',sources_attempted=16,
                         error_log=? WHERE id=?""", (completed, message, run_id)); con.commit(); con.close()
             print(f"Scanner run {run_id} failed safely: {message}")
             return {"status": "failed", "run_id": run_id, "error": message}
